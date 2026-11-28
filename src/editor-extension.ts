@@ -779,7 +779,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private captureZoomAnchor(clientX?: number, clientY?: number): NoteZoomAnchor {
         const viewport = this.view.scrollDOM.getBoundingClientRect();
         const content = this.view.contentDOM.getBoundingClientRect();
-        const x = clientX ?? viewport.left + viewport.width / 2;
+        const x = this.noteLayout === "left" ? viewport.left : clientX ?? viewport.left + viewport.width / 2;
         const y = clientY ?? viewport.top + viewport.height / 2;
         return {
           viewportX: x - viewport.left,
@@ -815,11 +815,8 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           read: () => null,
           write: () => queueMicrotask(() => {
             if (this.destroyed || this.sourcePath !== path || this.noteZoom !== zoom) return;
-            // Restore the gesture's anchor after CodeMirror adjusts its own scroll position.
-            if (anchor) this.positionZoomAnchor(anchor);
-            this.floatingImages.refreshLayout();
             this.cancelRender();
-            this.render();
+            this.render({ zoomAnchor: anchor });
           })
         });
         this.requestRender();
@@ -2106,11 +2103,16 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         return { left: x, top: y, right: x + screenWidth, bottom: y + screenHeight };
       }
 
-      private render(): void {
-        this.regionSurface.refresh();
+      private render(zoom?: { zoomAnchor?: NoteZoomAnchor }): void {
         this.applyLayout();
         this.initializeHorizontalOrigins();
         this.updateWorkspaceExtent();
+        if (zoom) {
+          // Restore the anchor after CodeMirror measures and the scrollable width has been updated.
+          if (zoom.zoomAnchor) this.positionZoomAnchor(zoom.zoomAnchor);
+          this.floatingImages.refreshLayout();
+        }
+        this.regionSurface.refresh();
         this.applyPinnedHeader();
         const hostRect = this.view.dom.getBoundingClientRect();
         const scrollRect = this.view.scrollDOM.getBoundingClientRect();

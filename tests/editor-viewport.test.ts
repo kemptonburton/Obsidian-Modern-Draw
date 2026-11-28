@@ -257,9 +257,9 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.equal(await page.evaluate("fixture.view.contentDOM.isContentEditable"), false);
 
     const session = useWebKit ? null : await page.context().newCDPSession(page);
-    const points = (spread: number) => [
-      { x: 330 - spread, y: Math.round(initial.textY), id: 1 },
-      { x: 330 + spread, y: Math.round(initial.textY), id: 2 }
+    const points = (spread: number, x = 330) => [
+      { x: x - spread, y: Math.round(initial.textY), id: 1 },
+      { x: x + spread, y: Math.round(initial.textY), id: 2 }
     ];
     const touch = async (type: "touchStart" | "touchMove" | "touchEnd", touchPoints: ReturnType<typeof points>) => {
       if (session) {
@@ -517,6 +517,43 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await centered.tap();
     await left.waitFor();
     await page.waitForFunction((pageLeft) => (window as any).fixture.view.contentDOM.getBoundingClientRect().left === pageLeft, pan.pageLeft);
+
+    const leftEdge = `(() => {
+      const { viewport, text } = fixture.layout();
+      return (viewport.left - text.left) / fixture.zoom();
+    })()`;
+    const assertLeftZoom = async (zoom: number, expectedX: number) => {
+      await page.waitForFunction(`Math.abs(fixture.view.scaleX - ${zoom}) < 0.005`);
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const actualX: number = await page.evaluate(leftEdge);
+      assert.ok(Math.abs(actualX - expectedX) < 2, `At ${zoom}x, expected left edge ${expectedX}, got ${actualX}`);
+    };
+    const homeX: number = await page.evaluate(leftEdge);
+    await page.getByRole("button", { name: "Zoom out", exact: true }).tap();
+    await assertLeftZoom(0.9, homeX);
+    await page.getByRole("button", { name: "Reset zoom", exact: true }).tap();
+    await assertLeftZoom(1, homeX);
+
+    await page.evaluate("fixture.view.scrollDOM.scrollLeft -= 110");
+    const pannedLeftX: number = await page.evaluate(leftEdge);
+    await page.locator(".cm-scroller").dispatchEvent("wheel", { ctrlKey: true, deltaY: 80, clientX: 600, clientY: 300 });
+    await assertLeftZoom(0.9, pannedLeftX);
+    await page.getByRole("button", { name: "Reset zoom", exact: true }).tap();
+    await assertLeftZoom(1, pannedLeftX);
+
+    await page.evaluate(`(() => {
+      const { scrollDOM } = fixture.view;
+      scrollDOM.scrollLeft = scrollDOM.scrollWidth - scrollDOM.clientWidth;
+    })()`);
+    const pannedRightX: number = await page.evaluate(leftEdge);
+    await touch("touchStart", points(70));
+    await touch("touchMove", points(35));
+    await assertLeftZoom(0.5, pannedRightX);
+    await touch("touchMove", points(35, 365));
+    await touch("touchEnd", []);
+    await assertLeftZoom(0.5, pannedRightX - 70);
+    await page.getByRole("button", { name: "Reset zoom", exact: true }).tap();
+    await assertLeftZoom(1, pannedRightX - 70);
 
     await page.locator('.modern-draw-toolbar [aria-label="Zoom in"]').tap();
     await page.waitForFunction("fixture.zoom() > 1");
