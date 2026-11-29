@@ -734,12 +734,22 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.ok(pan.viewportLeft - pan.guideRightAtStart <= 2);
     assert.ok(pan.guideWhenPanningLeft > pan.viewportLeft);
     assert.ok(pan.guideRightWhenPanningRight <= pan.viewportLeft);
-    await left.tap();
-    await centered.waitFor();
-    await marginGuide.waitFor({ state: "hidden" });
-    await page.locator(".inline-title.modern-draw-pinned-header").waitFor();
-    await centered.tap();
-    await left.waitFor();
+    for (const horizontalPan of [-130, 140]) {
+      const before = await page.evaluate<{ y: number; zoom: number }>(`(() => {
+        const { view, zoom } = fixture;
+        view.scrollDOM.scrollLeft += ${horizontalPan};
+        return { y: view.scrollDOM.scrollTop, zoom: zoom() };
+      })()`);
+      await left.tap();
+      await centered.waitFor();
+      await marginGuide.waitFor({ state: "hidden" });
+      await page.locator(".inline-title.modern-draw-pinned-header").waitFor();
+      await page.waitForFunction("Math.abs(fixture.view.scrollDOM.scrollLeft - fixture.view.scrollDOM.clientWidth) <= 1");
+      assert.equal(await page.evaluate("fixture.view.scrollDOM.scrollTop"), before.y);
+      assert.equal(await page.evaluate("fixture.zoom()"), before.zoom);
+      await centered.tap();
+      await left.waitFor();
+    }
     await page.waitForFunction((pageLeft) => (window as any).fixture.view.contentDOM.getBoundingClientRect().left === pageLeft, pan.pageLeft);
 
     const leftEdge = `(() => {

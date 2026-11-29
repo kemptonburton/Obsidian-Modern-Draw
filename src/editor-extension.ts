@@ -430,8 +430,8 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.requestRender();
         });
         this.unsubscribeNoteLayout = dependencies.noteViews.onLayoutChange((path, layout) => {
-          if (path !== this.sourcePath) return;
-          this.alignScrollablePage = layout === "left" && this.noteLayout !== layout;
+          if (path !== this.sourcePath || layout === this.noteLayout) return;
+          this.alignScrollablePage = true;
           this.noteLayout = layout;
           this.updateControls();
           this.floatingImages.refresh();
