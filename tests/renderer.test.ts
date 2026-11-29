@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createStrokeOutline, inkDisplayColor, outlineToSvgPath } from "../src/ink-renderer";
+import { createNoteInkPath, createStrokeOutline, inkDisplayColor, outlineToSvgPath } from "../src/ink-renderer";
 import { simplifyPoints, STYLUS_SAMPLE_DISTANCE } from "../src/geometry";
 import { decodeInk, encodeInk } from "../src/ink-storage";
 import type { InkStroke } from "../src/model";
@@ -53,6 +53,14 @@ test("constant-width stylus ink keeps its outline across pressure changes and sa
   const saved = decodeInk(encodeInk({ version: 1, sourcePath: "page.md", updatedAt: "test", strokes: [stroke] }));
   assert.equal(saved.strokes[0].pressureSensitive, false);
   assert.deepEqual(outline(saved.strokes[0]), outline(stroke));
+  const path = createNoteInkPath(stroke, 0.72, true);
+  assert.equal(path?.width, 3);
+  assert.match(path!.d, / C /);
+  assert.deepEqual(createNoteInkPath(flat, 0.72, false), path);
+  assert.deepEqual(createNoteInkPath(saved.strokes[0], 0.72, true), path);
+  const pressurePath = createNoteInkPath({ ...stroke, pressureSensitive: undefined }, 0.72, true);
+  assert.equal(pressurePath?.width, undefined);
+  assert.match(pressurePath!.d, / Z$/);
 });
 
 test("stylus rendering reduces the effect of stair-stepped input on a narrow stroke edge", () => {

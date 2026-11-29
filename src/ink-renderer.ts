@@ -1,5 +1,5 @@
 import { getStroke } from "perfect-freehand";
-import { simplifyPoints, STYLUS_SAMPLE_DISTANCE, type ScreenPoint } from "./geometry";
+import { simplifyPoints, STYLUS_SAMPLE_DISTANCE, type Rectangle, type ScreenPoint } from "./geometry";
 import type { InkStroke } from "./model";
 
 /** Imported neutral ink follows the viewing theme while keeping its source color. */
@@ -40,6 +40,59 @@ export function createStrokeOutline(
       last: stylus || isComplete
     }
   );
+}
+
+export interface InkPath {
+  d: string;
+  bounds: Rectangle;
+  width?: number;
+}
+
+export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete: boolean): InkPath | undefined {
+  if (!stroke.points.length) return;
+  const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  const include = (x: number, y: number, radius = 0) => {
+    bounds.left = Math.min(bounds.left, x - radius);
+    bounds.top = Math.min(bounds.top, y - radius);
+    bounds.right = Math.max(bounds.right, x + radius);
+    bounds.bottom = Math.max(bounds.bottom, y + radius);
+  };
+  if (stroke.tool === "pen" && !stroke.rendering && stroke.stylus !== false && stroke.pressureSensitive === false) {
+    const points = smoothStylusSamples(simplifyPoints(stroke.points, STYLUS_SAMPLE_DISTANCE), 1, stroke.width, smoothing);
+    const radius = stroke.width / 2;
+    const first = points[0];
+    include(first.x, first.y, radius);
+    let d = `M ${first.x} ${first.y}`;
+    if (points.length === 1) d += " h 0";
+
+    // Keep the handles short near closely spaced samples, where a long handle could overshoot a turn.
+    const tangents = points.map((point, index) => {
+      const before = points[index - 1] ?? point;
+      const after = points[index + 1] ?? point;
+      const incoming = Math.hypot(point.x - before.x, point.y - before.y);
+      const outgoing = Math.hypot(after.x - point.x, after.y - point.y);
+      const distance = Math.min(incoming || outgoing, outgoing || incoming) * smoothing / 3;
+      const length = Math.hypot(after.x - before.x, after.y - before.y) || 1;
+      return { x: (after.x - before.x) * distance / length, y: (after.y - before.y) * distance / length };
+    });
+    for (let index = 1; index < points.length; index++) {
+      const start = points[index - 1];
+      const end = points[index];
+      const ax = start.x + tangents[index - 1].x;
+      const ay = start.y + tangents[index - 1].y;
+      const bx = end.x - tangents[index].x;
+      const by = end.y - tangents[index].y;
+      include(ax, ay, radius);
+      include(bx, by, radius);
+      include(end.x, end.y, radius);
+      d += ` C ${ax} ${ay} ${bx} ${by} ${end.x} ${end.y}`;
+    }
+    return { d, bounds, width: stroke.width };
+  }
+  const outline = createStrokeOutline(stroke, stroke.points, 1, smoothing, complete);
+  if (!outline.length) return;
+  for (const [x, y] of outline) include(x, y);
+  return { d: outlineToSvgPath(outline), bounds };
 }
 
 function smoothStylusSamples(samples: InkStroke["points"], zoom: number, width: number, smoothing: number): InkStroke["points"] {

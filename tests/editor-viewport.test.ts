@@ -90,41 +90,26 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         + '<span class="metadata-property-label">Properties</span>';
       view.scrollDOM.insertBefore(sizer, view.contentDOM);
       sizer.append(title, properties, view.contentDOM);
-      const canvas = document.querySelector(".modern-draw-overlay");
-      const context = canvas.getContext("2d");
+      const vector = document.querySelector(".modern-draw-note-ink");
       const row = 17;
       const position = state.doc.line(row).from;
       const zoom = () => Number(view.scrollDOM.style.getPropertyValue("--modern-draw-note-zoom") || 1);
       const textY = () => view.documentTop + view.lineBlockAt(position).top + 4 * zoom();
       let inkOffset = 0;
-      let registration;
-      const painted = new Map();
-      let strokeIndex = 0;
-      const clearRect = context.clearRect.bind(context);
-      context.clearRect = function (...args) {
-        painted.clear();
-        registration = undefined;
-        strokeIndex = 0;
-        clearRect(...args);
+      const placement = (id) => {
+        const path = vector.querySelector('[data-stroke-id="' + id + '"] path:last-child');
+        const point = ink.strokes.find(stroke => stroke.id === id)?.points[0];
+        const transform = path?.getScreenCTM();
+        if (!point || !transform) return null;
+        const location = new DOMPoint(point.x, point.y).matrixTransform(transform);
+        return {x: location.x, y: location.y, scale: transform.d};
       };
-      const fill = context.fill.bind(context);
-      context.fill = function (...args) {
-        const {a, d, e, f} = this.getTransform();
-        const rect = canvas.getBoundingClientRect();
-        const stroke = !(args[0] instanceof Path2D) ? undefined : this.fillStyle === "#123456"
-          ? ink.strokes.find(({ id }) => id === "left-margin") : ink.strokes[strokeIndex++];
-        if (stroke) {
-          const y = rect.top + (f + d * stroke.points[0].y) * rect.height / canvas.height;
-          painted.set(stroke.id, y);
-          if (stroke.id === "registration") {
-            registration = {x: (e + a * stroke.points[0].x) / canvas.width,
-              y: (f + d * stroke.points[0].y) / canvas.height, scale: d / canvas.height};
-          }
-        }
-        fill(...args);
+      const painted = {
+        has: (id) => placement(id) !== null,
+        get: (id) => placement(id)?.y
       };
       window.fixture = {
-        view, canvas, controller, ink, zoom, noteViews, painted, notes, sync,
+        view, vector, controller, ink, zoom, noteViews, painted, notes, sync,
         layout() {
           const bounds = (element) => {
             const {left, top, width, height} = element.getBoundingClientRect();
@@ -136,12 +121,11 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         },
         imageRegistration() {
           const image = view.dom.querySelector(".modern-draw-floating-image img:not([hidden] *)");
+          const registration = placement("registration");
           if (!image || !registration) return null;
           const crop = image.getBoundingClientRect();
-          const buffer = canvas.getBoundingClientRect();
-          return {x: buffer.left + registration.x * buffer.width - crop.left,
-            y: buffer.top + registration.y * buffer.height - crop.top,
-            width: crop.width, scale: registration.scale * buffer.height, cropTop: crop.top};
+          return {x: registration.x - crop.left, y: registration.y - crop.top,
+            width: crop.width, scale: registration.scale, cropTop: crop.top};
         },
         moveCropDown() {
           const target = view.state.doc.line(180);
@@ -178,16 +162,15 @@ test("note ink moves with the scroller and stays registered through mobile pinch
             tool: "pen", color: "#181818", width: 3, opacity: 1,
             points: [{x: 250, y: inkOffset, pressure: .5}, {x: 280, y: inkOffset, pressure: .5}]
           });
-          const previousInk = canvas.getBoundingClientRect().top;
+          const previousInk = vector.getBoundingClientRect().top;
           const previousText = line.getBoundingClientRect().top;
           view.scrollDOM.scrollTop = 100;
-          const deltas = [canvas.getBoundingClientRect().top - previousInk, line.getBoundingClientRect().top - previousText];
+          const deltas = [vector.getBoundingClientRect().top - previousInk, line.getBoundingClientRect().top - previousText];
           view.scrollDOM.scrollTop = 240;
           return deltas;
         },
         location: () => {
-          const buffer = canvas.getBoundingClientRect();
-          return {textY: textY(), inkY: registration ? buffer.top + registration.y * buffer.height : NaN,
+          return {textY: textY(), inkY: placement("registration")?.y ?? NaN,
             scrollHeight: view.scrollDOM.scrollHeight};
         }
       };
@@ -227,7 +210,9 @@ test("note ink moves with the scroller and stays registered through mobile pinch
 
   const browser = await (useWebKit ? webkit : chromium).launch({ executablePath: browserPath, headless: true });
   try {
-    const page = await browser.newPage({ viewport: { width: 800, height: 640 }, hasTouch: true, isMobile: true });
+    const page = await browser.newPage({
+      viewport: { width: 800, height: 640 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true
+    });
     page.setDefaultTimeout(4000);
     await page.setContent('<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no"><div class="workspace-leaf mod-active"><div id="editor" class="markdown-source-view mod-cm6"></div></div>');
     await page.addStyleTag({
@@ -244,7 +229,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       `
     });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
-    await page.waitForFunction("fixture.canvas.height > 200");
+    await page.waitForFunction("fixture.vector.getBoundingClientRect().height > 200");
     await page.waitForSelector(".cm-line .modern-draw-floating-image img");
     assert.deepEqual(await page.evaluate("fixture.seedInk()"), [-100, -100]);
     await page.waitForFunction("Math.abs(fixture.location().inkY - fixture.location().textY) < 3");
@@ -982,13 +967,6 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       surface.setActiveTool("pen");
       surface.applyColor("#6d28d9");
       view.scrollDOM.scrollTop = 0;
-      const context = fixture.canvas.getContext("2d");
-      const fill = context.fill;
-      let livePainted = false;
-      context.fill = function (...args) {
-        if (args[0] instanceof Path2D && this.fillStyle === "#6d28d9") livePainted = true;
-        return fill.apply(this, args);
-      };
       const viewport = view.scrollDOM.getBoundingClientRect();
       const dispatch = (type, dx) => view.scrollDOM.dispatchEvent(new PointerEvent(type, {
         pointerId: 71, pointerType: "pen", isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1,
@@ -997,10 +975,10 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       dispatch("pointerdown", 0);
       dispatch("pointermove", 4);
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const paintedDuringTap = surface.doubleTap.tracking && livePainted;
+      const paintedDuringTap = surface.doubleTap.tracking &&
+        Boolean(fixture.vector.querySelector('path[stroke="#6d28d9"], path[fill="#6d28d9"]'));
       dispatch("pointerup", 4);
       surface.doubleTap.reset();
-      context.fill = fill;
       return { positions, afterTextSync, afterSidecarSync, afterFullReload, paintedDuringTap, textBelow };
     })()`) as { positions: number[]; afterTextSync: { pos: number; lineText: string }[];
       afterSidecarSync: { pos: number; lineText: string }[]; afterFullReload: { pos: number; lineText: string }[];
@@ -1011,6 +989,42 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.deepEqual(reload.afterFullReload, reload.positions.map(pos => ({ pos: pos + 2, lineText: "" })));
     assert.equal(reload.textBelow, "kkk");
     assert.equal(reload.paintedDuringTap, true);
+
+    const clip = await page.evaluate(`(async () => {
+      const {view, notes} = fixture;
+      const ink = notes.get("Synced Note.md");
+      const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+      surface.setZoom(2.5);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const viewport = view.scrollDOM.getBoundingClientRect();
+      const pos = view.state.doc.line(4).from;
+      const stroke = { id: "resolution", tool: "pen", stylus: true, pressureSensitive: false,
+        width: 4, color: "#ff00ff", opacity: 1, horizontalOrigin: surface.horizontalOriginWorld(),
+        anchor: { pos, lineText: "" }, points: [] };
+      const {x, y, scale} = surface.strokeTransform(stroke);
+      stroke.points = [295, 345, 395].map(px => ({x: (px - x) / scale, y: (245.2 - y) / scale, pressure: 0.5}));
+      ink.commit([stroke], false);
+      return {x: Math.floor(viewport.left + 341), y: Math.floor(viewport.top + 233), width: 8, height: 24};
+    })()`) as { x: number; y: number; width: number; height: number };
+    await page.waitForSelector('[data-stroke-id="resolution"] path[stroke="#ff00ff"]', { state: "attached" });
+    const raster = await page.screenshot({ clip, scale: "device" });
+    const edge = await page.evaluate(async (encoded) => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + encoded;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.naturalWidth;
+      canvas.height = image.naturalHeight;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(Math.floor(canvas.width / 2), 0, 1, canvas.height).data;
+      const greens = Array.from({ length: canvas.height }, (_, index) => pixels[index * 4 + 1]);
+      return { height: canvas.height, pureInk: greens.filter(value => value < 10).length,
+        blended: greens.filter(value => value >= 10 && value < 245).length };
+    }, raster.toString("base64"));
+    assert.equal(edge.height, 72);
+    assert.ok(edge.pureInk >= 28 && edge.pureInk <= 31, JSON.stringify(edge));
+    assert.ok(edge.blended <= 2, JSON.stringify(edge));
   } finally {
     await browser.close();
   }

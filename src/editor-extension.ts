@@ -24,7 +24,7 @@ import { InkDoubleTap } from "./ink-double-tap";
 import { appendStylusEnd, blockPointer, drawingToolForPointer, guardDrawingTouches, isInkDrawingTool, isPalmPointer, pointerSamples, updatePalmRest, type PinchGesture } from "./ink-input";
 import { importedPageImages } from "./imported-page";
 import { InkControls } from "./ink-controls";
-import { createStrokeOutline, inkDisplayColor, outlineToSvgPath } from "./ink-renderer";
+import { createNoteInkPath, inkDisplayColor, type InkPath } from "./ink-renderer";
 import { LocalInkStyle, moveInkPreset, toggleInkPreset, updateInkPreset } from "./ink-style";
 import { lassoTextDrop, lassoTextRanges, pointerHitsSelectedText } from "./lasso-text";
 import { FloatingImageManager, type ImageSelectionItem } from "./floating-images";
@@ -124,6 +124,7 @@ interface TextInkEdit {
 
 const textInkEdit = StateEffect.define<TextInkEdit>();
 const INK_SCROLL_BUFFER = 160;
+const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const NOTE_EDIT_EVENTS = ["focusin", "click", "beforeinput", "paste", "cut", "drop"] as const;
 const NOTE_POINTER_CONTROLS = "button, a, .clickable-icon, .embed-action, .embed-actions, .image-resize-corner";
 
@@ -132,8 +133,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
     const drawingEditability = new Compartment();
     class InkEditorSurface {
       private readonly canvas: HTMLCanvasElement;
+      private readonly inkSvg: SVGSVGElement;
       private readonly inkLayer: HTMLDivElement;
-      private readonly strokePaths = new WeakMap<InkStroke, { smoothing: number; path: Path2D; bounds: Rectangle }>();
+      private readonly strokePaths = new WeakMap<InkStroke, { smoothing: number; path: InkPath }>();
+      private readonly strokeElements = new Map<string, SVGGElement>();
       private readonly strokePointBounds = new WeakMap<InkStroke, Rectangle>();
       private readonly strokeHorizontalExtents = new WeakMap<InkStroke, { left: number; right: number }>();
       private readonly strokeBottoms = new WeakMap<InkStroke, number>();
@@ -245,6 +248,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.marginGuide.className = "modern-draw-margin-guide";
         this.marginGuide.hidden = true;
         this.inkLayer.appendChild(this.marginGuide);
+        this.inkSvg = document.createElementNS(SVG_NAMESPACE, "svg");
+        this.inkSvg.classList.add("modern-draw-note-ink");
+        this.inkLayer.appendChild(this.inkSvg);
         this.canvas = document.createElement("canvas");
         this.canvas.className = "modern-draw-overlay";
         this.canvas.setAttribute("aria-hidden", "true");
@@ -2254,6 +2260,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const rect = this.canvas.getBoundingClientRect();
         const screenWidth = Math.max(0.01, rect.width);
         const screenHeight = Math.max(0.01, rect.height);
+        this.inkSvg.style.left = this.canvas.style.left;
+        this.inkSvg.style.top = this.canvas.style.top;
+        this.inkSvg.style.width = `${screenWidth}px`;
+        this.inkSvg.style.height = `${screenHeight}px`;
+        // Keep the SVG viewport in screen pixels inside the transformed native scroller.
+        this.inkSvg.style.transform = `scale(${1 / this.noteZoom})`;
         const ratio = Math.min(window.devicePixelRatio || 1, 4096 / Math.max(screenWidth, screenHeight),
           Math.sqrt(12_000_000 / (screenWidth * screenHeight)));
         const pixelWidth = Math.max(1, Math.round(screenWidth * ratio));
@@ -2325,11 +2337,18 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const textSelectionColor = selectedWithText.size
           ? getComputedStyle(this.view.dom).getPropertyValue("--interactive-accent").trim() || "#7aa2f7"
           : undefined;
-        for (const stroke of strokes) {
-          this.drawStroke(stroke, scrollRect, buffer, lineTops, selectedWithText.has(stroke.id) ? textSelectionColor : undefined);
-        }
+        const darkMode = this.view.dom.ownerDocument.body.classList.contains("theme-dark");
+        let next = this.inkSvg.firstElementChild;
+        for (const stroke of strokes) next = this.drawStroke(stroke, scrollRect, buffer, lineTops, darkMode,
+          next, selectedWithText.has(stroke.id) ? textSelectionColor : undefined);
         if (this.activeStroke && (this.activeStroke.stylus || !this.doubleTap.tracking)) {
-          this.drawStroke(this.activeStroke, scrollRect, buffer, lineTops);
+          next = this.drawStroke(this.activeStroke, scrollRect, buffer, lineTops, darkMode, next);
+        }
+        while (next) {
+          const element = next as SVGGElement;
+          next = element.nextElementSibling;
+          this.strokeElements.delete(element.dataset.strokeId!);
+          element.remove();
         }
         const cursorImage = this.cursorImageSelection(scrollRect);
         const selectionBounds = this.selectionOverlayBounds(scrollRect, cursorImage?.bounds);
@@ -2478,9 +2497,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private drawStroke(
-        stroke: InkStroke, scrollRect: DOMRect, buffer: Rectangle, lineTops: Map<number, number>, selectionColor?: string
-      ): void {
-        if (stroke.points.length === 0) return;
+        stroke: InkStroke, scrollRect: DOMRect, buffer: Rectangle, lineTops: Map<number, number>, darkMode: boolean,
+        next: Element | null, selectionColor?: string
+      ): Element | null {
+        if (stroke.points.length === 0) return next;
         const complete = this.activeStroke !== stroke;
         // Selected preview strokes change in place during a drag.
         const cacheable = complete && !this.selectionWorkingSet;
@@ -2488,36 +2508,43 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const { x, y, scale } = this.strokeTransform(stroke, scrollRect, this.workspaceOrigin, lineTops);
         let entry = cacheable ? this.strokePaths.get(stroke) : undefined;
         if (!entry || entry.smoothing !== smoothing) {
-          const outline = createStrokeOutline(stroke, stroke.points, 1, smoothing, complete);
-          if (!outline.length) return;
-          const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
-          for (const [px, py] of outline) {
-            bounds.left = Math.min(bounds.left, px);
-            bounds.top = Math.min(bounds.top, py);
-            bounds.right = Math.max(bounds.right, px);
-            bounds.bottom = Math.max(bounds.bottom, py);
-          }
-          entry = { smoothing, path: new Path2D(outlineToSvgPath(outline)), bounds };
+          const path = createNoteInkPath(stroke, smoothing, complete);
+          if (!path) return next;
+          entry = { smoothing, path };
           if (cacheable) this.strokePaths.set(stroke, entry);
         }
-        const { bounds, path } = entry;
+        const { bounds, d, width } = entry.path;
         if (x + bounds.right * scale < buffer.left || y + bounds.bottom * scale < buffer.top
-          || x + bounds.left * scale > buffer.right || y + bounds.top * scale > buffer.bottom) return;
-        const context = this.context;
-        context.save();
-        context.translate(x, y);
-        context.scale(scale, scale);
-        if (selectionColor) {
-          context.strokeStyle = selectionColor;
-          context.globalAlpha = 0.75;
-          context.lineWidth = 4 / scale;
-          context.lineJoin = "round";
-          context.stroke(path);
+          || x + bounds.left * scale > buffer.right || y + bounds.top * scale > buffer.bottom) return next;
+        const document = this.inkSvg.ownerDocument;
+        let group = this.strokeElements.get(stroke.id);
+        if (!group) {
+          group = document.createElementNS(SVG_NAMESPACE, "g");
+          group.dataset.strokeId = stroke.id;
+          group.appendChild(document.createElementNS(SVG_NAMESPACE, "path"));
+          this.strokeElements.set(stroke.id, group);
         }
-        context.fillStyle = inkDisplayColor(stroke, this.view.dom.ownerDocument.body.classList.contains("theme-dark"));
-        context.globalAlpha = stroke.opacity;
-        context.fill(path);
-        context.restore();
+        setSvgAttribute(group, "transform", `translate(${x - buffer.left} ${y - buffer.top}) scale(${scale})`);
+        const path = group.lastElementChild!;
+        const color = inkDisplayColor(stroke, darkMode);
+        setSvgAttribute(path, "d", d);
+        setSvgAttribute(path, "fill", width === undefined ? color : "none");
+        setSvgAttribute(path, "stroke", width === undefined ? "none" : color);
+        setSvgAttribute(path, "stroke-width", String(width ?? 0));
+        setSvgAttribute(path, "opacity", String(stroke.opacity));
+        if (selectionColor) {
+          const outline = path.previousElementSibling ?? group.insertBefore(document.createElementNS(SVG_NAMESPACE, "path"), path);
+          setSvgAttribute(outline, "d", d);
+          setSvgAttribute(outline, "stroke", selectionColor);
+          setSvgAttribute(outline, "stroke-width", String((width ?? 0) + 4 / scale));
+          setSvgAttribute(outline, "stroke-opacity", "0.75");
+          setSvgAttribute(outline, "fill", "none");
+        } else {
+          path.previousElementSibling?.remove();
+        }
+        if (group === next) return group.nextElementSibling;
+        this.inkSvg.insertBefore(group, next);
+        return next;
       }
 
       private drawSelection(bounds: Rectangle | null): void {
@@ -2950,6 +2977,10 @@ function refineNoteReplacement(before: string, after: string): ChangeSet | undef
     else pending.to = offset += part.value.length;
   }
   return ChangeSet.of(changes, before.length);
+}
+
+function setSvgAttribute(element: Element, name: string, value: string): void {
+  if (element.getAttribute(name) !== value) element.setAttribute(name, value);
 }
 
 function mergeRectangles(first: Rectangle, second: Rectangle): Rectangle {

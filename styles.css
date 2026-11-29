@@ -11,12 +11,18 @@
   pointer-events: none;
 }
 
-.modern-draw-overlay {
+.modern-draw-overlay,
+.modern-draw-note-ink {
   position: absolute;
   display: block;
-  image-rendering: auto;
   pointer-events: none;
   user-select: none;
+}
+
+.modern-draw-note-ink {
+  transform-origin: top left;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .cm-scroller:has(> .modern-draw-ink-layer.modern-draw-pen-only) { --modern-draw-image-touch-action: pan-x pan-y; }
