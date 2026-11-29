@@ -20,7 +20,6 @@
 }
 
 .modern-draw-note-ink {
-  transform-origin: top left;
   stroke-linecap: round;
   stroke-linejoin: round;
 }
@@ -105,30 +104,24 @@
   touch-action: pan-x pan-y;
 }
 
-/* The native indicators use stale geometry while the transformed viewport is moving. */
+/* Hide the native indicators while the viewport is changing during pinch. */
 .cm-editor > .cm-scroller.modern-draw-pinching { scrollbar-width: none; }
 .cm-editor > .cm-scroller.modern-draw-pinching::-webkit-scrollbar { display: none; }
 
-/* Scale the whole native scroll surface and size its box inversely to keep the visible viewport fixed. */
+/* Layout zoom lets WebKit repaint at device resolution and keeps native scrolling. */
 .cm-editor > .cm-scroller.modern-draw-zoomed {
   position: absolute;
   box-sizing: border-box;
-  top: var(--modern-draw-viewport-top, 0px);
-  left: 0;
-  width: calc(100% / var(--modern-draw-note-zoom));
-  height: calc((100% - var(--modern-draw-viewport-top, 0px)) / var(--modern-draw-note-zoom));
-  transform: scale(var(--modern-draw-note-zoom));
-  transform-origin: top left;
+  inset: calc(var(--modern-draw-viewport-top, 0px) / var(--modern-draw-note-zoom)) 0 0;
+  width: auto;
+  height: auto;
+  zoom: var(--modern-draw-note-zoom);
 }
 
 .cm-scroller.modern-draw-zoomed > .cm-sizer > .modern-draw-note-header {
   box-sizing: border-box;
-  width: 100%;
-  scale: calc(1 / var(--modern-draw-note-zoom));
-  transform-origin: top left;
-  margin-block-start: calc(var(--modern-draw-header-margin-start) / var(--modern-draw-note-zoom));
-  /* The transform keeps the text and icons together. Reserve the corresponding height in the page flow. */
-  margin-block-end: calc((var(--modern-draw-header-height) + var(--modern-draw-header-margin-end)) / var(--modern-draw-note-zoom) - var(--modern-draw-header-height));
+  width: calc(100% / var(--modern-draw-note-zoom));
+  zoom: calc(1 / var(--modern-draw-note-zoom));
 }
 
 .cm-scroller.modern-draw-zoomed:has(> .modern-draw-ink-layer[data-layout="center"]) > .cm-sizer > .modern-draw-note-header {

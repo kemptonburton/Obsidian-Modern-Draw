@@ -1006,6 +1006,11 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       ink.commit([stroke], false);
       return {x: Math.floor(viewport.left + 341), y: Math.floor(viewport.top + 233), width: 8, height: 24};
     })()`) as { x: number; y: number; width: number; height: number };
+    assert.deepEqual(await page.evaluate(() => {
+      const scroll = getComputedStyle(document.querySelector(".cm-scroller")!);
+      const ink = getComputedStyle(document.querySelector(".modern-draw-note-ink")!);
+      return { zoom: scroll.zoom, scrollTransform: scroll.transform, inkTransform: ink.transform };
+    }), { zoom: "2.5", scrollTransform: "none", inkTransform: "none" });
     await page.waitForSelector('[data-stroke-id="resolution"] path[stroke="#ff00ff"]', { state: "attached" });
     const raster = await page.screenshot({ clip, scale: "device" });
     const edge = await page.evaluate(async (encoded) => {

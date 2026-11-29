@@ -250,6 +250,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.inkLayer.appendChild(this.marginGuide);
         this.inkSvg = document.createElementNS(SVG_NAMESPACE, "svg");
         this.inkSvg.classList.add("modern-draw-note-ink");
+        this.inkSvg.setAttribute("preserveAspectRatio", "none");
         this.inkLayer.appendChild(this.inkSvg);
         this.canvas = document.createElement("canvas");
         this.canvas.className = "modern-draw-overlay";
@@ -396,23 +397,15 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         view.scrollDOM.addEventListener("wheel", this.onWheel, { passive: false });
         view.scrollDOM.addEventListener("scroll", this.requestRender, { passive: true });
 
-        this.resizeObserver = new ResizeObserver((entries) => {
+        this.resizeObserver = new ResizeObserver(() => {
           this.updateNoteWidth();
-          for (const { target, borderBoxSize } of entries) {
-            if (target instanceof HTMLElement && this.observedHeaders.has(target)) {
-              target.style.setProperty("--modern-draw-header-height", `${borderBoxSize?.[0]?.blockSize ?? target.offsetHeight}px`);
-            }
-          }
           this.floatingImages.refresh();
           this.requestRender();
         });
         this.resizeObserver.observe(view.dom);
         this.resizeObserver.observe(this.controls.root);
         this.updateNoteWidth();
-        this.themeObserver = new MutationObserver(() => {
-          for (const element of this.observedHeaders) this.measureHeaderMargins(element);
-          this.requestRender();
-        });
+        this.themeObserver = new MutationObserver(() => this.requestRender());
         this.themeObserver.observe(view.dom.ownerDocument.body, { attributes: true, attributeFilter: ["class"] });
         this.unsubscribeController = dependencies.controller.subscribe((change) => {
           this.applyControllerChange(change);
@@ -780,11 +773,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.clearNoteHeader(element);
           this.observedHeaders.delete(element);
         }
-        const offset = this.view.scrollDOM.scrollLeft - this.workspaceLeft;
+        const offset = (this.view.scrollDOM.scrollLeft - this.workspaceLeft) * this.noteZoom;
         for (const element of elements) {
           if (!this.observedHeaders.has(element)) {
-            element.style.setProperty("--modern-draw-header-height", `${element.offsetHeight}px`);
-            this.measureHeaderMargins(element);
+            element.classList.add("modern-draw-note-header");
             this.resizeObserver.observe(element, { box: "border-box" });
             this.observedHeaders.add(element);
           }
@@ -794,20 +786,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         }
       }
 
-      private measureHeaderMargins(element: HTMLElement): void {
-        element.classList.remove("modern-draw-note-header");
-        const { marginBlockStart, marginBlockEnd } = getComputedStyle(element);
-        element.style.setProperty("--modern-draw-header-margin-start", marginBlockStart);
-        element.style.setProperty("--modern-draw-header-margin-end", marginBlockEnd);
-        element.classList.add("modern-draw-note-header");
-      }
-
       private clearNoteHeader(element: HTMLElement): void {
         element.classList.remove("modern-draw-pinned-header", "modern-draw-note-header");
         element.style.removeProperty("translate");
-        element.style.removeProperty("--modern-draw-header-height");
-        element.style.removeProperty("--modern-draw-header-margin-start");
-        element.style.removeProperty("--modern-draw-header-margin-end");
       }
 
       private headerElements(): HTMLElement[] {
@@ -873,8 +854,13 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const scroll = this.view.scrollDOM;
         const viewport = scroll.getBoundingClientRect();
         const content = this.view.contentDOM.getBoundingClientRect();
-        scroll.scrollLeft += (content.left - viewport.left - anchor.viewportX) / this.noteZoom + anchor.contentX;
-        scroll.scrollTop += (content.top - viewport.top - anchor.viewportY) / this.noteZoom + anchor.contentY;
+        const zoom = this.noteZoom;
+        // WebKit truncates layout zoom scroll offsets to whole pixels. Choose
+        // the nearest reachable pixel so repeated zoom steps don't bias the anchor.
+        const scrollOffset = (position: number) =>
+          zoom < 1 ? Math.ceil(Math.round(position * zoom) / zoom - 1e-7) : Math.round(position);
+        scroll.scrollLeft = scrollOffset(scroll.scrollLeft + (content.left - viewport.left - anchor.viewportX) / zoom + anchor.contentX);
+        scroll.scrollTop = scrollOffset(scroll.scrollTop + (content.top - viewport.top - anchor.viewportY) / zoom + anchor.contentY);
       }
 
       private applyZoom(zoom: number, anchor?: NoteZoomAnchor): void {
@@ -2262,10 +2248,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const screenHeight = Math.max(0.01, rect.height);
         this.inkSvg.style.left = this.canvas.style.left;
         this.inkSvg.style.top = this.canvas.style.top;
-        this.inkSvg.style.width = `${screenWidth}px`;
-        this.inkSvg.style.height = `${screenHeight}px`;
-        // Keep the SVG viewport in screen pixels inside the transformed native scroller.
-        this.inkSvg.style.transform = `scale(${1 / this.noteZoom})`;
+        this.inkSvg.style.width = this.canvas.style.width;
+        this.inkSvg.style.height = this.canvas.style.height;
+        setSvgAttribute(this.inkSvg, "viewBox", `0 0 ${screenWidth} ${screenHeight}`);
         const ratio = Math.min(window.devicePixelRatio || 1, 4096 / Math.max(screenWidth, screenHeight),
           Math.sqrt(12_000_000 / (screenWidth * screenHeight)));
         const pixelWidth = Math.max(1, Math.round(screenWidth * ratio));
