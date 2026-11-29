@@ -105,7 +105,6 @@ interface NoteZoomAnchor {
   viewportY: number;
   contentX: number;
   contentY: number;
-  atMarginGuide: boolean;
 }
 
 interface ImportedBlankSpace {
@@ -156,6 +155,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private readonly selectionColorInput: HTMLInputElement;
       private readonly extent: HTMLDivElement;
       private readonly marginGuide: HTMLDivElement;
+      private marginGuideInset?: number;
       private readonly resizeObserver: ResizeObserver;
       private readonly observedHeaders = new Set<HTMLElement>();
       private readonly themeObserver: MutationObserver;
@@ -177,6 +177,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private renderFrame: number | null = null;
       private destroyed = false;
       private activePointerId: number | null = null;
+      private activePointerType?: string;
       private activeStroke: InkStroke | null = null;
       private eraserWorkingSet: InkStroke[] | null = null;
       private erasedStrokeIds = new Set<string>();
@@ -390,7 +391,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           (touch) => this.activeTool === "select" && !view.state.readOnly
             && (touch as Touch & { touchType?: string }).touchType === "stylus"
             && touch.target instanceof Element && !touch.target.closest(NOTE_POINTER_CONTROLS)
-            && this.floatingImages.placementIdForTarget(touch.target) !== null);
+            && this.floatingImages.placementIdForTarget(touch.target) !== null,
+          {
+            canInterrupt: () => this.activePointerId !== null
+              ? this.activePointerType === "touch" : this.floatingImages.isTouchDragging,
+            interrupt: () => this.yieldTouchToPinch()
+          });
         window.addEventListener("pointermove", this.onPointerMove, true);
         window.addEventListener("pointerup", this.onPointerUp, true);
         window.addEventListener("pointercancel", this.onPointerUp, true);
@@ -532,6 +538,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const sourcePath = this.getSourcePath();
         this.endPinch();
         this.sourcePath = sourcePath;
+        this.marginGuideInset = undefined;
         this.importedBlankSpace = undefined;
         const preferences = sourcePath ? dependencies.noteViews.load(sourcePath) : {};
         this.noteLayout = preferences.layout ?? "center";
@@ -832,6 +839,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private setZoom(value: number, clientX?: number, clientY?: number): void {
+        this.clearPinch();
         const zoom = clampNoteZoom(value);
         if (zoom === this.noteZoom) return;
         this.applyZoom(zoom, this.captureZoomAnchor(clientX, clientY));
@@ -843,15 +851,15 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const content = this.view.contentDOM.getBoundingClientRect();
         const guideX = this.noteLayout === "left" && !this.marginGuide.hidden
           ? this.marginGuide.getBoundingClientRect().left : undefined;
-        const x = this.noteLayout === "left" ? viewport.left : clientX ?? viewport.left + viewport.width / 2;
+        const x = this.noteLayout === "left"
+          ? guideX !== undefined && guideX >= viewport.left && guideX < viewport.right ? guideX : viewport.left
+          : clientX ?? viewport.left + viewport.width / 2;
         const y = clientY ?? viewport.top + viewport.height / 2;
-        const atMarginGuide = guideX !== undefined && guideX >= viewport.left && guideX < viewport.right;
         return {
-          viewportX: (atMarginGuide ? guideX : x) - viewport.left,
+          viewportX: x - viewport.left,
           viewportY: y - viewport.top,
           contentX: (x - content.left) / this.noteZoom,
-          contentY: (y - content.top) / this.noteZoom,
-          atMarginGuide
+          contentY: (y - content.top) / this.noteZoom
         };
       }
 
@@ -864,9 +872,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         // the nearest reachable pixel so repeated zoom steps don't bias the anchor.
         const scrollOffset = (position: number) =>
           zoom < 1 ? Math.ceil(Math.round(position * zoom) / zoom - 1e-7) : Math.round(position);
-        const anchorX = anchor.atMarginGuide
-          ? this.inkLayer.getBoundingClientRect().left + this.marginGuideLeft()
-          : content.left + anchor.contentX * zoom;
+        const anchorX = content.left + anchor.contentX * zoom;
         scroll.scrollLeft = scrollOffset(scroll.scrollLeft + (anchorX - viewport.left - anchor.viewportX) / zoom);
         scroll.scrollTop = scrollOffset(scroll.scrollTop + (content.top - viewport.top - anchor.viewportY) / zoom + anchor.contentY);
       }
@@ -912,6 +918,11 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         pinch.anchor.viewportY += deltaY;
         if (this.pinchFrame === null) this.pinchFrame = requestAnimationFrame(() => {
           this.pinchFrame = null;
+          if (pinch.zoom === this.noteZoom) {
+            this.positionZoomAnchor(pinch.anchor);
+            this.requestRender();
+            return;
+          }
           this.applyZoom(pinch.zoom, pinch.anchor);
           // Flush the new line heights in this frame so CodeMirror's scroll
           // correction and our gesture anchor are resolved before painting.
@@ -922,13 +933,17 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private endPinch(): void {
         const pinch = this.pinchZoom;
         if (!pinch) return;
+        this.clearPinch();
+        this.applyZoom(pinch.zoom, pinch.anchor);
+        this.requestVerticalSpaceRefresh();
+        this.persistZoom();
+      }
+
+      private clearPinch(): void {
         if (this.pinchFrame !== null) cancelAnimationFrame(this.pinchFrame);
         this.pinchFrame = null;
         this.pinchZoom = undefined;
         this.view.scrollDOM.classList.remove("modern-draw-pinching");
-        this.applyZoom(pinch.zoom, pinch.anchor);
-        this.requestVerticalSpaceRefresh();
-        this.persistZoom();
       }
 
       private onWheel(event: WheelEvent): void {
@@ -1034,7 +1049,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (this.activePointerId !== null) return;
         event.preventDefault();
         event.stopPropagation();
-        this.activePointerId = event.pointerId;
+        this.claimPointer(event);
         this.viewportPanStart = {
           clientX: event.clientX,
           clientY: event.clientY,
@@ -1055,7 +1070,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.doubleTap.reset();
           return;
         }
-        if (this.pinchZoom && event.pointerType !== "touch") {
+        if (this.pinchZoom || (event.pointerType === "touch" && !event.isPrimary)) {
           blockPointer(event);
           return;
         }
@@ -1114,7 +1129,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           } else if (!event.shiftKey && this.lassoSelectedText && !this.view.state.readOnly
             && pointerHitsSelectedText(this.view, { x: event.clientX, y: event.clientY })) {
             blockPointer(event);
-            this.activePointerId = event.pointerId;
+            this.claimPointer(event);
             this.selectionMode = "text-move";
             this.selectionStart = point;
             this.inkLayer.classList.add("modern-draw-is-drawing");
@@ -1212,7 +1227,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (event.pointerType === "mouse" && event.button !== 0) return;
         event.preventDefault();
         event.stopPropagation();
-        this.activePointerId = event.pointerId;
+        this.claimPointer(event);
         this.inkLayer.classList.add("modern-draw-is-drawing");
 
         if (tool === "space") {
@@ -1493,6 +1508,21 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.requestRender();
       }
 
+      private claimPointer(event: PointerEvent): void {
+        this.activePointerId = event.pointerId;
+        this.activePointerType = event.pointerType;
+      }
+
+      private yieldTouchToPinch(): void {
+        this.floatingImages.cancelTouchDrag();
+        if (this.activePointerId === null || this.activePointerType !== "touch") return;
+        this.activeStroke = null;
+        this.erasedStrokeIds.clear();
+        this.onPointerUp(new PointerEvent("pointercancel", {
+          pointerId: this.activePointerId, pointerType: "touch", cancelable: true
+        }));
+      }
+
       private onPointerUp(event: PointerEvent): void {
         this.updateCursorInkDrag(event);
         const drag = this.cursorInkDrag?.pointerId === event.pointerId ? this.cursorInkDrag : undefined;
@@ -1662,6 +1692,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.floatingImages.refresh();
         }
         this.activePointerId = null;
+        this.activePointerType = undefined;
         this.activeStroke = null;
         this.eraserWorkingSet = null;
         this.erasedStrokeIds = new Set();
@@ -1729,7 +1760,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
 
       private beginSelectionMove(event: PointerEvent): void {
         blockPointer(event);
-        this.activePointerId = event.pointerId;
+        this.claimPointer(event);
         this.selectionStart = this.eventToCanvasPoint(event);
         this.selectionOriginalSet = cloneStrokes(this.document?.strokes ?? []);
         this.selectionWorkingSet = cloneStrokes(this.document?.strokes ?? []);
@@ -1760,7 +1791,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         event.preventDefault();
         event.stopPropagation();
         if (!event.shiftKey) this.clearSelection();
-        this.activePointerId = event.pointerId;
+        this.claimPointer(event);
         this.selectionMode = "lasso";
         this.lassoAddsToSelection = event.shiftKey;
         this.lassoPath = [this.eventToCanvasPoint(event)];
@@ -2351,14 +2382,15 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private positionMarginGuide(): void {
-        this.marginGuide.hidden = this.noteLayout === "center";
+        this.marginGuide.hidden = this.noteLayout === "center" || !this.document;
         if (this.marginGuide.hidden) return;
-        // The guide counteracts layout zoom. Its vertical extent is the whole scroll layer.
-        this.marginGuide.style.left = `${this.marginGuideLeft()}px`;
-      }
-
-      private marginGuideLeft(): number {
-        return Math.max(0, this.workspaceSideRoom * this.noteZoom - 2);
+        const layer = this.inkLayer.getBoundingClientRect();
+        const page = this.view.contentDOM.getBoundingClientRect();
+        const pageLeft = page.left - layer.left;
+        // Seed the gutter at the home edge, then keep it fixed in note coordinates.
+        this.marginGuideInset ??= pageLeft / this.noteZoom - this.workspaceSideRoom + 2;
+        this.marginGuide.style.left = `${pageLeft - this.marginGuideInset * this.noteZoom}px`;
+        this.marginGuide.style.top = `${this.view.documentTop - layer.top}px`;
       }
 
       textSelectionEdit(transaction: Transaction): TextInkEdit | undefined {

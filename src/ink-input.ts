@@ -38,7 +38,8 @@ export function guardDrawingTouches(
   isControl: (target: EventTarget | null) => boolean,
   onPinch?: (gesture: PinchGesture) => void,
   onPinchEnd?: () => void,
-  blocksTouchStart?: (touch: Touch) => boolean
+  blocksTouchStart?: (touch: Touch) => boolean,
+  touchInteraction?: { canInterrupt: () => boolean; interrupt: () => void }
 ): () => void {
   const listeners = new AbortController();
   const blockedTouches = new Set<number>();
@@ -65,11 +66,12 @@ export function guardDrawingTouches(
     if (onPinch) endMissingTouches(event);
     if (isControl(event.target)) return;
     const drawing = hasInkGesture();
+    const canInterrupt = drawing && Boolean(touchInteraction?.canInterrupt());
     const starting = event.type === "touchstart";
     let block = drawing;
     for (let index = 0; index < event.changedTouches.length; index += 1) {
       const touch = event.changedTouches[index];
-      if (drawing || (starting && (inPalmRest(touch, viewport, getSettings()) || blocksTouchStart?.(touch)))) {
+      if ((drawing && !canInterrupt) || (starting && (inPalmRest(touch, viewport, getSettings()) || blocksTouchStart?.(touch)))) {
         blockedTouches.add(touch.identifier);
       } else if (onPinch && starting) {
         const bounds = viewport.getBoundingClientRect();
@@ -80,11 +82,12 @@ export function guardDrawingTouches(
       }
       block ||= blockedTouches.has(touch.identifier) || navigationTouches.get(touch.identifier)?.suppressPan === true;
     }
-    if (onPinch && !drawing && navigationTouches.size >= 2) {
+    if (onPinch && (!drawing || canInterrupt) && navigationTouches.size >= 2) {
       const contacts = Array.from(event.touches).filter(({ identifier }) =>
         navigationTouches.has(identifier) && !blockedTouches.has(identifier));
       const [first, second] = contacts.sort((a, b) => a.identifier - b.identifier);
       if (first && second) {
+        if (canInterrupt) touchInteraction?.interrupt();
         navigationTouches.get(first.identifier)!.suppressPan = true;
         navigationTouches.get(second.identifier)!.suppressPan = true;
         const x = (first.clientX + second.clientX) / 2;

@@ -39,6 +39,7 @@ export class FloatingImageManager {
   private spaceShift?: { factors: ReadonlyMap<string, number>; delta: ScreenPoint };
   private focusedImage?: HTMLElement;
   private finishDrag?: () => void;
+  private dragPointerType?: string;
   private readonly onScroll = (): void => this.refresh();
 
   constructor(
@@ -116,6 +117,14 @@ export class FloatingImageManager {
 
   get isDragging(): boolean {
     return this.finishDrag !== undefined;
+  }
+
+  get isTouchDragging(): boolean {
+    return this.dragPointerType === "touch";
+  }
+
+  cancelTouchDrag(): void {
+    if (this.isTouchDragging) this.finishDrag?.();
   }
 
   focusImage(target: EventTarget | null): HTMLElement | undefined {
@@ -503,6 +512,7 @@ export class FloatingImageManager {
       window.removeEventListener("pointerup", end, true);
       window.removeEventListener("pointercancel", end, true);
       this.finishDrag = undefined;
+      this.dragPointerType = undefined;
       if (dragFrame !== null) cancelAnimationFrame(dragFrame);
       this.onExtentPreview(null);
       if (commit && identity) this.applyCoordinates(embed, nextX, nextY, identity);
@@ -531,6 +541,7 @@ export class FloatingImageManager {
       finish(endEvent.type === "pointerup");
     };
     this.finishDrag = () => finish(false);
+    this.dragPointerType = event.pointerType;
     window.addEventListener("pointermove", move, true);
     window.addEventListener("pointerup", end, true);
     window.addEventListener("pointercancel", end, true);

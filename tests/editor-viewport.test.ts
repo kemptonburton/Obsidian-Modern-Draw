@@ -645,6 +645,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await page.waitForFunction("fixture.painted.has('left-margin')");
     const pageTops = `(() => ({
       ink: fixture.painted.get("left-margin"),
+      guide: fixture.view.dom.querySelector(".modern-draw-margin-guide").getBoundingClientRect().top,
       text: fixture.layout().text.top,
       image: fixture.view.contentDOM.querySelector(".image-embed img").getBoundingClientRect().top
     }))()`;
@@ -745,13 +746,10 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         const { view } = (window as any).fixture;
         const rule = element.getBoundingClientRect();
         const layer = element.parentElement!.getBoundingClientRect();
-        const viewport = view.scrollDOM.getBoundingClientRect();
-        return { width: rule.width, topGap: rule.top - layer.top, bottomGap: rule.bottom - layer.bottom,
-          visibleTopGap: Math.max(0, rule.top - viewport.top) };
+        return { width: rule.width, topGap: rule.top - view.documentTop, bottomGap: rule.bottom - layer.bottom };
       });
       assert.ok(Math.abs(rule.width - 1) < 0.08, JSON.stringify({ zoom, rule }));
       assert.ok(Math.abs(rule.topGap) < 0.25 && Math.abs(rule.bottomGap) < 0.25, JSON.stringify({ zoom, rule }));
-      assert.ok(rule.visibleTopGap < 0.25, JSON.stringify({ zoom, rule }));
     };
     const homeX: number = await page.evaluate(leftEdge);
     await page.getByRole("button", { name: "Zoom out", exact: true }).tap();
@@ -1061,25 +1059,76 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       noteViews.saveLayout("Synced Note.md", "left");
       scroller.style.borderTop = "2px solid transparent";
+      await settle();
+      const stroke = ink.strokes[0];
       const samples = [];
       for (const zoom of [2.5, 0.65, 1.7]) {
         surface.setZoom(zoom);
         await settle();
-        scroller.scrollLeft = surface.workspaceSideRoom - 65;
-        scroller.scrollTop = 14;
-        await settle();
-        const box = rule.getBoundingClientRect();
-        const layer = rule.parentElement.getBoundingClientRect();
-        samples.push({ zoom, width: box.width, top: box.top - layer.top, bottom: box.bottom - layer.bottom,
-          left: box.left - layer.left - (surface.workspaceSideRoom * zoom - 2),
-          visible: box.left > scroller.getBoundingClientRect().left && box.right < scroller.getBoundingClientRect().right });
+        for (const pan of [-120, -50, 65]) {
+          scroller.scrollLeft = surface.workspaceSideRoom + pan;
+          scroller.scrollTop = 14;
+          await settle();
+          const box = rule.getBoundingClientRect();
+          const layer = rule.parentElement.getBoundingClientRect();
+          const layout = fixture.layout();
+          const inkX = surface.toCanvasPoints(stroke)[0].x + layout.viewport.left;
+          samples.push({ zoom, width: box.width, top: box.top - view.documentTop, bottom: box.bottom - layer.bottom,
+            offsets: [layout.title.left, layout.properties.left, inkX].map(x => (x - box.left) / zoom) });
+        }
       }
       return samples;
-    })()`) as { zoom: number; width: number; top: number; bottom: number; left: number; visible: boolean }[];
+    })()`) as { zoom: number; width: number; top: number; bottom: number; offsets: number[] }[];
     for (const rule of zoomedRules) {
-      assert.ok(rule.visible && Math.abs(rule.width - 1) < 0.08, JSON.stringify(rule));
-      assert.ok(Math.abs(rule.top) < 0.25 && Math.abs(rule.bottom) < 0.25 && Math.abs(rule.left) < 0.25, JSON.stringify(rule));
+      assert.ok(Math.abs(rule.width - 1) < 0.08, JSON.stringify(rule));
+      assert.ok(Math.abs(rule.top) < 0.25 && Math.abs(rule.bottom) < 0.25, JSON.stringify(rule));
+      assert.ok(rule.offsets.every((offset, index) => Math.abs(offset - zoomedRules[0].offsets[index]) < 0.7),
+        JSON.stringify({ rule, expected: zoomedRules[0].offsets }));
     }
+
+    const recoveredZoom = await page.evaluate(`(async () => {
+      const { view, controller, notes } = fixture;
+      const ink = notes.get("Synced Note.md");
+      const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+      const target = view.scrollDOM;
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      surface.setZoom(2.5);
+      controller.updateSettings({...controller.settings, penOnly: false});
+      surface.setActiveTool("pen");
+      await settle();
+      const bounds = target.getBoundingClientRect();
+      const first = { identifier: 81, clientX: bounds.left + 200, clientY: bounds.top + 90, target };
+      const second = { ...first, identifier: 82, clientX: first.clientX + 100 };
+      const touch = (type, changedTouches, touches) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        Object.assign(event, {changedTouches, touches});
+        target.dispatchEvent(event);
+      };
+      const count = ink.strokes.length;
+      target.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, pointerType: "touch", isPrimary: true, pointerId: 81,
+        button: 0, buttons: 1, clientX: first.clientX, clientY: first.clientY
+      }));
+      const hadStroke = Boolean(surface.activeStroke);
+      touch("touchstart", [first], [first]);
+      touch("touchstart", [second], [first, second]);
+      const closer = { ...second, clientX: first.clientX + 70 };
+      touch("touchmove", [closer], [first, closer]);
+      touch("touchend", [first, closer], []);
+      await settle();
+      const contraction = surface.noteZoom;
+      surface.setZoom(2.5);
+      surface.setActiveTool("select");
+      await settle();
+      touch("touchstart", [first, second], [first, second]);
+      const farther = { ...second, clientX: first.clientX + 155 };
+      touch("touchmove", [farther], [first, farther]);
+      view.dom.querySelector('[aria-label="Zoom out"]').click();
+      touch("touchend", [first, farther], []);
+      await settle();
+      return {hadStroke, savedUnwantedStroke: ink.strokes.length !== count, contraction, afterButton: surface.noteZoom};
+    })()`);
+    assert.deepEqual(recoveredZoom, { hadStroke: true, savedUnwantedStroke: false, contraction: 1.75, afterButton: 2.4 });
   } finally {
     await browser.close();
   }
