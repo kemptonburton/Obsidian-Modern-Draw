@@ -738,6 +738,14 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const actualX: number = await page.evaluate(leftEdge);
       assert.ok(Math.abs(actualX - expectedX) < 2, `At ${zoom}x, expected left edge ${expectedX}, got ${actualX}`);
+      const rule = await marginGuide.evaluate(element => {
+        const { view } = (window as any).fixture;
+        const rule = element.getBoundingClientRect();
+        return { width: rule.width, topGap: rule.top - view.contentDOM.getBoundingClientRect().top,
+          bottomGap: rule.bottom - element.parentElement!.getBoundingClientRect().bottom };
+      });
+      assert.ok(Math.abs(rule.width - 1) < 0.08, JSON.stringify({ zoom, rule }));
+      assert.ok(Math.abs(rule.topGap) < 0.25 && Math.abs(rule.bottomGap) < 0.25, JSON.stringify({ zoom, rule }));
     };
     const homeX: number = await page.evaluate(leftEdge);
     await page.getByRole("button", { name: "Zoom out", exact: true }).tap();
@@ -1030,6 +1038,36 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.equal(edge.height, 72);
     assert.ok(edge.pureInk >= 28 && edge.pureInk <= 31, JSON.stringify(edge));
     assert.ok(edge.blended <= 2, JSON.stringify(edge));
+
+    const zoomedRules = await page.evaluate(`(async () => {
+      const { view, noteViews, notes } = fixture;
+      const ink = notes.get("Synced Note.md");
+      const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+      const scroller = view.scrollDOM;
+      const rule = view.dom.querySelector(".modern-draw-margin-guide");
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      noteViews.saveLayout("Synced Note.md", "left");
+      scroller.style.borderTop = "2px solid transparent";
+      const samples = [];
+      for (const zoom of [2.5, 0.65, 1.7]) {
+        surface.setZoom(zoom);
+        await settle();
+        scroller.scrollLeft = surface.workspaceSideRoom - 65;
+        scroller.scrollTop = 14;
+        await settle();
+        const box = rule.getBoundingClientRect();
+        const layer = rule.parentElement.getBoundingClientRect();
+        const page = view.contentDOM.getBoundingClientRect();
+        samples.push({ zoom, width: box.width, top: box.top - page.top, bottom: box.bottom - layer.bottom,
+          left: box.left - layer.left - (surface.workspaceSideRoom * zoom - 2),
+          visible: box.left > scroller.getBoundingClientRect().left && box.right < scroller.getBoundingClientRect().right });
+      }
+      return samples;
+    })()`) as { zoom: number; width: number; top: number; bottom: number; left: number; visible: boolean }[];
+    for (const rule of zoomedRules) {
+      assert.ok(rule.visible && Math.abs(rule.width - 1) < 0.08, JSON.stringify(rule));
+      assert.ok(Math.abs(rule.top) < 0.25 && Math.abs(rule.bottom) < 0.25 && Math.abs(rule.left) < 0.25, JSON.stringify(rule));
+    }
   } finally {
     await browser.close();
   }

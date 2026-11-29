@@ -58,8 +58,33 @@ test("pinch uses two contacts above the palm rest and suppresses pan until they 
   assert.deepEqual(gestures, [{ clientX: 120, clientY: 200, deltaX: 20, deltaY: 0, scale: 2 }]);
   dispatchTouch(host, "touchend", [spread], [first, palm]);
   assert.equal(dispatchTouch(host, "touchmove", [first], [first, palm]), false);
+  const replaced = { ...spread, identifier: 4 };
+  assert.equal(dispatchTouch(host, "touchstart", [replaced], [first, replaced, palm]), false);
+  const contraction = { ...replaced, clientX: second.clientX };
+  assert.equal(dispatchTouch(host, "touchmove", [contraction], [first, contraction, palm]), false);
+  assert.deepEqual(gestures.at(-1), { clientX: 100, clientY: 200, deltaX: -20, deltaY: 0, scale: 0.5 });
+  dispatchTouch(host, "touchcancel", [contraction], [first, palm]);
   dispatchTouch(host, "touchend", [first], [palm]);
   assert.equal(dispatchTouch(host, "touchstart", [first], [first, palm]), true);
+  detach();
+});
+
+test("a pinch survives zoom virtualizing its original touch target", () => {
+  const host = new EventTarget() as HTMLElement;
+  const line = new EventTarget() as HTMLElement;
+  const gestures: PinchGesture[] = [];
+  let finished = 0;
+  const detach = guardDrawingTouches(host, viewport, () => settings, () => false, () => false,
+    gesture => gestures.push(gesture), () => finished++);
+  const first = { identifier: 1, clientX: 80, clientY: 200, target: line };
+  const second = { identifier: 2, clientX: 160, clientY: 200, target: line };
+  dispatchTouch(host, "touchstart", [first, second]);
+  const moved = { ...second, clientX: 120 };
+  assert.equal(dispatchTouch(line, "touchmove", [moved], [first, moved]), false);
+  assert.equal(gestures.at(-1)?.scale, 0.5);
+  dispatchTouch(line, "touchcancel", [first, moved], []);
+  assert.equal(finished, 1);
+  assert.equal(dispatchTouch(line, "touchmove", [moved], [first, moved]), true);
   detach();
 });
 
@@ -67,7 +92,7 @@ function touch(host: HTMLElement, type: string, identifier: number, clientY: num
   return dispatchTouch(host, type, [{ identifier, clientX: 100, clientY }]);
 }
 
-type Contact = Pick<Touch, "identifier" | "clientX" | "clientY">;
+type Contact = Pick<Touch, "identifier" | "clientX" | "clientY"> & Partial<Pick<Touch, "target">>;
 
 function dispatchTouch(host: HTMLElement, type: string, changedTouches: Contact[], touches = changedTouches): boolean {
   const event = new Event(type, { cancelable: true });

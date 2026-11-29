@@ -2299,7 +2299,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.palmRest.style.width = `${width}px`;
         this.palmRest.style.height = `${height * dependencies.controller.settings.palmRestHeight / 100}px`;
         const buffer = this.prepareInkBuffer(scrollRect, layerHeight);
-        this.positionMarginGuide(scrollRect);
+        this.positionMarginGuide();
         const selectedWithText = new Set(this.cursorSelectedInk(this.view.state.selection.ranges, scrollRect, lineTops)
           .map(({ stroke }) => stroke.id));
         const selectedRegions = new Set([
@@ -2342,14 +2342,15 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.updateSelectionToolbar(hostRect, scrollRect, selectionBounds, Boolean(cursorImage));
       }
 
-      private positionMarginGuide(viewport: DOMRect): void {
+      private positionMarginGuide(): void {
         this.marginGuide.hidden = this.noteLayout === "center";
         if (this.marginGuide.hidden) return;
-        const zoom = this.noteZoom;
+        const layer = this.inkLayer.getBoundingClientRect();
         const page = this.view.contentDOM.getBoundingClientRect();
-        // Paint in the scroller's coordinates so the line moves with native panning.
-        this.marginGuide.style.left = `${Math.max(0, this.workspaceSideRoom - 2 / zoom)}px`;
-        this.marginGuide.style.top = `${this.view.scrollDOM.scrollTop + (page.top - viewport.top) / zoom}px`;
+        // The guide counteracts layout zoom for a constant width. Measure its
+        // start in screen pixels relative to the layer, independent of rounded scroll offsets.
+        this.marginGuide.style.left = `${Math.max(0, this.workspaceSideRoom * this.noteZoom - 2)}px`;
+        this.marginGuide.style.top = `${page.top - layer.top}px`;
       }
 
       textSelectionEdit(transaction: Transaction): TextInkEdit | undefined {

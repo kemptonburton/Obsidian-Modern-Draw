@@ -42,12 +42,27 @@ export function guardDrawingTouches(
 ): () => void {
   const listeners = new AbortController();
   const blockedTouches = new Set<number>();
-  const navigationTouches = new Set<number>();
+  // Participating contacts still qualify for another pinch, but can't start a native pan on their own.
+  const navigationTouches = new Map<number, { suppressPan: boolean; detach?: AbortController }>();
   let pinch: { first: number; second: number; x: number; y: number; distance: number } | undefined;
+
+  const endMissingTouches = (event: TouchEvent): void => {
+    const live = new Set(Array.from(event.touches, ({ identifier }) => identifier));
+    for (const [id, contact] of navigationTouches) {
+      if (live.has(id)) continue;
+      contact.detach?.abort();
+      navigationTouches.delete(id);
+    }
+    for (const id of blockedTouches) if (!live.has(id)) blockedTouches.delete(id);
+    if (!pinch || live.has(pinch.first) && live.has(pinch.second)) return;
+    pinch = undefined;
+    onPinchEnd?.();
+  };
 
   // WebKit can start scrolling even after a canceled pointerdown. Cancel the
   // corresponding touch events while leaving ordinary finger scrolling available.
   const guard = (event: TouchEvent): void => {
+    if (onPinch) endMissingTouches(event);
     if (isControl(event.target)) return;
     const drawing = hasInkGesture();
     const starting = event.type === "touchstart";
@@ -59,15 +74,19 @@ export function guardDrawingTouches(
       } else if (onPinch && starting) {
         const bounds = viewport.getBoundingClientRect();
         if (touch.clientX >= bounds.left && touch.clientX <= bounds.right
-          && touch.clientY >= bounds.top && touch.clientY <= bounds.bottom) navigationTouches.add(touch.identifier);
+          && touch.clientY >= bounds.top && touch.clientY <= bounds.bottom) {
+          trackNavigationTouch(touch);
+        }
       }
-      block ||= blockedTouches.has(touch.identifier);
+      block ||= blockedTouches.has(touch.identifier) || navigationTouches.get(touch.identifier)?.suppressPan === true;
     }
     if (onPinch && !drawing && navigationTouches.size >= 2) {
       const contacts = Array.from(event.touches).filter(({ identifier }) =>
         navigationTouches.has(identifier) && !blockedTouches.has(identifier));
       const [first, second] = contacts.sort((a, b) => a.identifier - b.identifier);
       if (first && second) {
+        navigationTouches.get(first.identifier)!.suppressPan = true;
+        navigationTouches.get(second.identifier)!.suppressPan = true;
         const x = (first.clientX + second.clientX) / 2;
         const y = (first.clientY + second.clientY) / 2;
         const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
@@ -86,23 +105,41 @@ export function guardDrawingTouches(
     }
   };
   const release = (event: TouchEvent): void => {
-    for (let index = 0; index < event.changedTouches.length; index += 1) {
-      const { identifier } = event.changedTouches[index];
-      blockedTouches.delete(identifier);
-      navigationTouches.delete(identifier);
+    if (onPinch) {
+      endMissingTouches(event);
+      return;
     }
-    if (!pinch || navigationTouches.has(pinch.first) && navigationTouches.has(pinch.second)) return;
-    if (navigationTouches.has(pinch.first)) blockedTouches.add(pinch.first);
-    if (navigationTouches.has(pinch.second)) blockedTouches.add(pinch.second);
-    pinch = undefined;
-    onPinchEnd?.();
+    for (let index = 0; index < event.changedTouches.length; index += 1) {
+      blockedTouches.delete(event.changedTouches[index].identifier);
+    }
   };
+
+  const trackNavigationTouch = (touch: Touch): void => {
+    if (navigationTouches.has(touch.identifier)) return;
+    const target = touch.target;
+    const detach = target && target !== host ? new AbortController() : undefined;
+    navigationTouches.set(touch.identifier, { suppressPan: false, detach });
+    if (!detach) return;
+    const fromDetachedLine = (handler: (event: TouchEvent) => void) => (event: Event) => {
+      if (!event.composedPath().includes(host)) handler(event as TouchEvent);
+    };
+    // Layout zoom can virtualize the originating line. Events for a held
+    // contact still go to that line and no longer bubble through the editor.
+    const options = { capture: true, signal: detach.signal };
+    target.addEventListener("touchmove", fromDetachedLine(guard), { ...options, passive: false });
+    target.addEventListener("touchend", fromDetachedLine(release), options);
+    target.addEventListener("touchcancel", fromDetachedLine(release), options);
+  };
+
   const { signal } = listeners;
   host.addEventListener("touchstart", guard, { capture: true, passive: false, signal });
   host.addEventListener("touchmove", guard, { capture: true, passive: false, signal });
   host.addEventListener("touchend", release, { capture: true, passive: true, signal });
   host.addEventListener("touchcancel", release, { capture: true, passive: true, signal });
-  return () => listeners.abort();
+  return () => {
+    listeners.abort();
+    for (const contact of navigationTouches.values()) contact.detach?.abort();
+  };
 }
 
 export function blockPointer(event: PointerEvent): void {

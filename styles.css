@@ -156,7 +156,8 @@
 .modern-draw-margin-guide {
   position: absolute;
   bottom: 0;
-  width: calc(1px / var(--modern-draw-note-zoom, 1));
+  width: 1px;
+  zoom: calc(1 / var(--modern-draw-note-zoom, 1));
   background: var(--text-normal, currentColor);
   opacity: 0.15;
   pointer-events: none;
