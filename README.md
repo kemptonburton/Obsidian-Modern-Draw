@@ -42,7 +42,7 @@ Open **Import notes** in Modern Draw settings or search the command palette for 
 | OneNote | Choose a page, section, or notebook from the Windows desktop app. Open and sync the notebook in OneNote first. |
 | Notability | Choose exported `.note` files. Export PDF backgrounds separately and import them using the PDF tool. |
 
-Choose a **Scale reference** if you want new imports to match the handwriting and image size of an existing note. For a note that is already imported, use the **Scale note** toolbar button. Both controls resize the drawing itself. The zoom buttons change your view of the note.
+Choose a **Scale reference** to match typical handwriting height and pen width on new imports. For a note that is already imported, use the **Scale note** toolbar button. Images scale with the handwriting geometry, or serve as the reference when there is no comparable handwriting. When **Zoom affects Pencil handwriting size** is off, the default, starting a Pencil stroke in a note uses 100% zoom for a consistent writing scale.
 
 ## Ink files and Obsidian Sync
 

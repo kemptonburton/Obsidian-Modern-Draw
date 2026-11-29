@@ -46,12 +46,12 @@ test("OneNote and Excalidraw share a nominal import width and all formats accept
   for (const value of [0, -1, NaN, Infinity]) assert.throws(() => validateScale(value));
 });
 
-test("a note reference scales imported ink and images by the same handwriting factor", () => {
+test("a note reference matches handwriting height and pen width independently", () => {
   const pen = { ...stroke, points: [{ x: 0, y: 100, pressure: .5 }, { x: 2, y: 104, pressure: .5 }, { x: 4, y: 108, pressure: .5 }] };
   const reference = measureDrawingScale([
     pen, { ...pen, tool: "highlighter", points: pen.points.map((point) => ({ ...point, y: point.y * 40 })) }
   ], [{ width: 400 }, { width: 440 }]);
-  assert.deepEqual(reference, { handwriting: 8, imageWidth: 420 });
+  assert.deepEqual(reference, { handwriting: 8, imageWidth: 420, penWidth: 4 });
   const drawing: ImportDrawing = {
     title: "Reference test", sourceFormat: "excalidraw", width: 1200, height: 1400,
     strokes: [{ ...pen, page: undefined, horizontalOrigin: 0, points: pen.points.map((point) => ({ ...point, y: point.y * 2 })) }],
@@ -59,14 +59,27 @@ test("a note reference scales imported ink and images by the same handwriting fa
   };
   const scaled = scaleImportedDrawing(drawing, { factor: 1, matchNotability: true, reference });
   assert.equal(scaled.width, 600);
-  assert.equal(scaled.strokes[0].width, 2);
+  assert.equal(scaled.strokes[0].width, 4);
   assert.equal(measureDrawingScale(scaled.strokes, scaled.images).handwriting, reference.handwriting);
   assert.deepEqual(scaled.images[0], { source: "photo.png", x: 20, y: 100, width: 350, height: 250 });
-  assert.equal(scaleImportedDrawing(drawing, { factor: 1.5, matchNotability: true, reference }).width, 900);
+  const larger = scaleImportedDrawing(drawing, { factor: 1.5, matchNotability: true, reference });
+  assert.equal(larger.width, 900);
+  assert.equal(larger.strokes[0].width, 6);
+  assert.equal(measureDrawingScale([{ ...pen, width: 12 }], []).handwriting, reference.handwriting);
 });
 
 test("images are a scale reference when handwriting cannot be compared", () => {
   const reference = measureDrawingScale([], [{ width: 200 }, { width: 400 }, {}]);
   assert.deepEqual(matchDrawingScale({ handwriting: 8, imageWidth: 150 }, reference), { factor: 2, measure: "image width" });
   assert.throws(() => matchDrawingScale({ handwriting: 8 }, reference), /Both notes need/);
+});
+
+test("pen-width matching alone preserves drawing geometry and highlighter width", () => {
+  const highlighter: InkStroke = { ...stroke, id: "highlight", tool: "highlighter", width: 12 };
+  const target = measureDrawingScale([stroke, highlighter], []);
+  const match = matchDrawingScale(target, { penWidth: 3 });
+  assert.deepEqual(match, { factor: 1, measure: "pen width", penWidthFactor: 0.75 });
+  const result = scaleDrawingContent([stroke, highlighter], [image], [], match.factor, undefined, match.penWidthFactor);
+  assert.deepEqual(result.strokes, [{ ...stroke, width: 3 }, highlighter]);
+  assert.deepEqual(result.images, [image]);
 });

@@ -289,9 +289,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
               if (!ink) return;
               new ScaleNoteModal(dependencies.app, dependencies.store, ink.sourcePath,
                 () => measureDrawingScale(ink.strokes, ink.floatingImages),
-                (factor) => {
+                (factor, penWidthFactor) => {
                   if (this.document !== ink) throw new Error("Reopen the scale tool in the note you want to scale.");
-                  this.scaleNote(factor);
+                  this.scaleNote(factor, penWidthFactor);
                 }).open();
             },
             importPdf: () => {
@@ -808,15 +808,15 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
 
       private setZoom(value: number, clientX?: number, clientY?: number): void {
         const zoom = clampNoteZoom(value);
-        if (zoom === this.noteZoom) return;
+        if (zoom === this.noteZoom || (this.activeStroke?.stylus && !dependencies.controller.settings.pencilZoomAffectsInk)) return;
         this.applyZoom(zoom, this.captureZoomAnchor(clientX, clientY));
         this.persistZoom();
       }
 
-      private captureZoomAnchor(clientX?: number, clientY?: number): NoteZoomAnchor {
+      private captureZoomAnchor(clientX?: number, clientY?: number, keepPointX = false): NoteZoomAnchor {
         const viewport = this.view.scrollDOM.getBoundingClientRect();
         const content = this.view.contentDOM.getBoundingClientRect();
-        const x = this.noteLayout === "left" ? viewport.left : clientX ?? viewport.left + viewport.width / 2;
+        const x = this.noteLayout === "left" && !keepPointX ? viewport.left : clientX ?? viewport.left + viewport.width / 2;
         const y = clientY ?? viewport.top + viewport.height / 2;
         return {
           viewportX: x - viewport.left,
@@ -1192,6 +1192,15 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           return;
         }
 
+        if (event.pointerType === "pen" && !dependencies.controller.settings.pencilZoomAffectsInk && this.noteZoom !== 1) {
+          const focus = this.captureZoomAnchor(event.clientX, event.clientY, true);
+          this.applyZoom(1);
+          // Resolve the resized viewport and restore the Pencil location before sampling any points.
+          this.view.elementAtHeight(0);
+          this.updateWorkspaceExtent();
+          this.positionZoomAnchor(focus);
+          this.persistZoom();
+        }
         const lineAnchor = this.anchorAt(event);
         const importedAnchor = this.importedBlankLine(lineAnchor.pos)?.anchor;
         const anchor = importedAnchor ? { ...importedAnchor, screenTop: this.anchorScreenTop(importedAnchor.pos) } : lineAnchor;
@@ -1807,19 +1816,22 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         return true;
       }
 
-      private scaleNote(factor: number): void {
+      private scaleNote(factor: number, penWidthFactor = factor): void {
         const ink = this.document;
-        if (!ink || this.view.state.readOnly || factor === 1) return;
+        if (!ink || this.view.state.readOnly || (factor === 1 && penWidthFactor === 1)) return;
         const anchors = [...ink.strokes.map((stroke) => stroke.anchor), ...ink.floatingImages.map((image) => image.anchor),
           ...ink.snapshotRegions.flatMap((region) => region.noteAnchor ? [region.noteAnchor] : [])];
         if (!anchors.length) return;
         const origin = this.anchorScreenTop(Math.min(...anchors.map((anchor) => anchor.pos)));
-        const widths = new Map(this.floatingImages.selectionItems(this.view.scrollDOM.getBoundingClientRect())
-          .map((item) => [item.id, (item.bounds.right - item.bounds.left) / this.noteZoom]));
-        const images = ink.floatingImages.map((image) => ({ ...image, width: image.width ?? widths.get(image.id) }));
-        if (images.some((image) => image.width === undefined)) throw new Error("Wait for all images to load before scaling this note.");
+        let images = ink.floatingImages;
+        if (factor !== 1) {
+          const widths = new Map(this.floatingImages.selectionItems(this.view.scrollDOM.getBoundingClientRect())
+            .map((item) => [item.id, (item.bounds.right - item.bounds.left) / this.noteZoom]));
+          images = images.map((image) => ({ ...image, width: image.width ?? widths.get(image.id) }));
+          if (images.some((image) => image.width === undefined)) throw new Error("Wait for all images to load before scaling this note.");
+        }
         const result = scaleDrawingContent(ink.strokes, images, ink.snapshotRegions, factor,
-          (anchor) => (this.anchorScreenTop(anchor.pos) - origin) / this.noteZoom);
+          (anchor) => (this.anchorScreenTop(anchor.pos) - origin) / this.noteZoom, penWidthFactor);
         ink.commitState(result.strokes, result.images, ink.verticalSpaces, true, result.regions);
         this.recordSurfaceAction({ kind: "ink" });
         this.preferInkUndo = true;
