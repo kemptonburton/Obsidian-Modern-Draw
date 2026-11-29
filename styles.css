@@ -109,6 +109,11 @@
 .cm-editor > .cm-scroller.modern-draw-pinching { scrollbar-width: none; }
 .cm-editor > .cm-scroller.modern-draw-pinching::-webkit-scrollbar { display: none; }
 
+/* Let the note zoom own both scroll axes until the iOS pinch is released. */
+.cm-editor > .cm-scroller.modern-draw-ios-pinching {
+  overflow: hidden !important;
+}
+
 /* Layout zoom lets WebKit repaint at device resolution and keeps native scrolling. */
 .cm-editor > .cm-scroller.modern-draw-zoomed {
   position: absolute;

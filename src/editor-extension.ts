@@ -234,6 +234,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private pinchZoom?: { zoom: number; anchor: NoteZoomAnchor };
       private pendingZoom?: { anchor?: NoteZoomAnchor };
       private headerRestoreFrame: number | null = null;
+      private pinchScrollRestore?: () => boolean;
       private surfaceUndoStack: SurfaceHistoryAction[] = [];
       private surfaceRedoStack: SurfaceHistoryAction[] = [];
 
@@ -383,6 +384,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.onKeyDownCapture = this.onKeyDownCapture.bind(this);
         this.onWheel = this.onWheel.bind(this);
         this.requestRender = this.requestRender.bind(this);
+        this.onNoteScroll = this.onNoteScroll.bind(this);
 
         view.dom.addEventListener("pointerdown", this.onHostPointerDownCapture, true);
         for (const type of NOTE_EDIT_EVENTS) view.dom.addEventListener(type, this.onNoteEditEvent, true);
@@ -407,7 +409,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         window.addEventListener("pointercancel", this.onPointerUp, true);
         view.dom.addEventListener("keydown", this.onKeyDownCapture, true);
         view.dom.addEventListener("wheel", this.onWheel, { capture: true, passive: false });
-        view.scrollDOM.addEventListener("scroll", this.requestRender, { passive: true });
+        view.scrollDOM.addEventListener("scroll", this.onNoteScroll, { passive: true });
 
         this.resizeObserver = new ResizeObserver(() => {
           this.updateNoteWidth();
@@ -524,10 +526,11 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         window.removeEventListener("pointercancel", this.onPointerUp, true);
         this.view.dom.removeEventListener("keydown", this.onKeyDownCapture, true);
         this.view.dom.removeEventListener("wheel", this.onWheel, true);
-        this.view.scrollDOM.removeEventListener("scroll", this.requestRender);
+        this.view.scrollDOM.removeEventListener("scroll", this.onNoteScroll);
         if (this.pinchFrame !== null) cancelAnimationFrame(this.pinchFrame);
         this.extent.remove();
-        this.view.scrollDOM.classList.remove("modern-draw-left-overflow", "modern-draw-zoomed", "modern-draw-pinching");
+        this.view.scrollDOM.classList.remove("modern-draw-left-overflow", "modern-draw-zoomed",
+          "modern-draw-pinching", "modern-draw-ios-pinching");
         this.view.scrollDOM.style.removeProperty("--modern-draw-left-overflow");
         this.inkLayer.remove();
         this.palmRest.remove();
@@ -918,7 +921,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         };
       }
 
-      private positionZoomAnchor(anchor: NoteZoomAnchor): void {
+      private positionZoomAnchor(anchor: NoteZoomAnchor): { left: number; top: number } {
         const scroll = this.view.scrollDOM;
         const viewport = scroll.getBoundingClientRect();
         const content = this.view.contentDOM.getBoundingClientRect();
@@ -928,13 +931,16 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const scrollOffset = (position: number) =>
           zoom < 1 ? Math.ceil(Math.round(position * zoom) / zoom - 1e-7) : Math.round(position);
         const anchorX = content.left + anchor.contentX * zoom;
-        scroll.scrollLeft = scrollOffset(scroll.scrollLeft + (anchorX - viewport.left - anchor.viewportX) / zoom);
+        const left = scrollOffset(scroll.scrollLeft + (anchorX - viewport.left - anchor.viewportX) / zoom);
+        scroll.scrollLeft = left;
         const anchorY = anchor.header?.isConnected ? anchor.header.getBoundingClientRect().top
           : content.top + anchor.contentY * zoom;
-        scroll.scrollTop = scrollOffset(anchor.scrollTop ?? scroll.scrollTop + (anchorY - viewport.top - anchor.viewportY) / zoom);
+        const top = scrollOffset(anchor.scrollTop ?? scroll.scrollTop + (anchorY - viewport.top - anchor.viewportY) / zoom);
+        scroll.scrollTop = top;
+        return { left, top };
       }
 
-      private applyZoom(zoom: number, anchor?: NoteZoomAnchor): void {
+      private applyZoom(zoom: number, anchor?: NoteZoomAnchor, iosPinch = false): void {
         this.noteZoom = zoom;
         const pending = this.pendingZoom = { anchor };
         this.cancelRender();
@@ -954,7 +960,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           write: () => queueMicrotask(() => {
             if (this.destroyed || this.pendingZoom !== pending) return;
             this.pendingZoom = undefined;
-            this.render({ zoomAnchor: pending.anchor });
+            this.render({ zoomAnchor: pending.anchor, iosPinch });
           })
         });
       }
@@ -965,7 +971,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
 
       private onPinch({ clientY, deltaX, deltaY, scale }: PinchGesture): void {
         this.doubleTap.reset();
-        this.view.scrollDOM.classList.add("modern-draw-pinching");
+        const scroll = this.view.scrollDOM;
+        scroll.classList.add("modern-draw-pinching");
+        if (Platform.isIosApp) scroll.classList.add("modern-draw-ios-pinching");
         const pinch = this.pinchZoom ??= {
           zoom: this.noteZoom,
           anchor: this.captureZoomAnchor(clientY - deltaY)
@@ -976,11 +984,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (this.pinchFrame === null) this.pinchFrame = requestAnimationFrame(() => {
           this.pinchFrame = null;
           if (pinch.zoom === this.noteZoom) {
-            this.positionZoomAnchor(pinch.anchor);
+            const position = this.positionZoomAnchor(pinch.anchor);
+            if (Platform.isIosApp) this.restoreScrollAfterZoom(position);
             this.requestRender();
             return;
           }
-          this.applyZoom(pinch.zoom, pinch.anchor);
+          this.applyZoom(pinch.zoom, pinch.anchor, Platform.isIosApp);
           // Flush the new line heights in this frame so CodeMirror's scroll
           // correction and our gesture anchor are resolved before painting.
           this.view.elementAtHeight(0);
@@ -991,7 +1000,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const pinch = this.pinchZoom;
         if (!pinch) return;
         this.clearPinch();
-        this.applyZoom(pinch.zoom, pinch.anchor);
+        this.applyZoom(pinch.zoom, pinch.anchor, Platform.isIosApp);
         this.requestVerticalSpaceRefresh();
         this.persistZoom();
       }
@@ -1000,7 +1009,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (this.pinchFrame !== null) cancelAnimationFrame(this.pinchFrame);
         this.pinchFrame = null;
         this.pinchZoom = undefined;
-        this.view.scrollDOM.classList.remove("modern-draw-pinching");
+        this.view.scrollDOM.classList.remove("modern-draw-pinching", "modern-draw-ios-pinching");
       }
 
       private onWheel(event: WheelEvent): void {
@@ -2301,9 +2310,38 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private cancelHeaderRestore(): void {
+        this.pinchScrollRestore = undefined;
         if (this.headerRestoreFrame === null) return;
         cancelAnimationFrame(this.headerRestoreFrame);
         this.headerRestoreFrame = null;
+      }
+
+      private onNoteScroll(): void {
+        // iOS scrolling and CodeMirror's scroll observer can report a different
+        // position after the pinch frame has already applied its anchor.
+        if (!this.pendingZoom) this.pinchScrollRestore?.();
+        this.requestRender();
+      }
+
+      private restoreScrollAfterZoom(requested?: { left: number; top: number }): void {
+        this.cancelHeaderRestore();
+        const scroll = this.view.scrollDOM;
+        const { scrollLeft: left, scrollTop: top } = scroll;
+        // Reuse the original writes on iOS. WebKit can round the reported
+        // offset down again if it is assigned back to the scroller.
+        const restore = (): boolean => {
+          const movedLeft = requested !== undefined && scroll.scrollLeft !== left;
+          const movedTop = scroll.scrollTop !== top;
+          if (movedLeft) scroll.scrollLeft = requested.left;
+          if (movedTop) scroll.scrollTop = requested?.top ?? top;
+          return movedLeft || movedTop;
+        };
+        if (requested) this.pinchScrollRestore = restore;
+        this.headerRestoreFrame = requestAnimationFrame(() => {
+          this.headerRestoreFrame = null;
+          if (!this.pinchZoom) this.pinchScrollRestore = undefined;
+          if (restore()) this.requestRender();
+        });
       }
 
       private updateWorkspaceHeight(viewport: DOMRect, strokes: readonly InkStroke[], lineTops: Map<number, number>): number {
@@ -2375,11 +2413,11 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         return { left: x, top: y, right: x + screenWidth, bottom: y + screenHeight };
       }
 
-      private render(zoom?: { zoomAnchor?: NoteZoomAnchor }): void {
+      private render(zoom?: { zoomAnchor?: NoteZoomAnchor; iosPinch?: boolean }): void {
         if (!this.view.scrollDOM.clientWidth) return;
         this.applyLayout();
         this.initializeHorizontalOrigins();
-        this.updateWorkspaceExtent();
+        this.updateWorkspaceExtent(!zoom?.iosPinch);
         if (zoom) this.floatingImages.refreshLayout();
         const scrollRect = this.view.scrollDOM.getBoundingClientRect();
         this.measureImportedPages();
@@ -2392,18 +2430,8 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const layerHeight = this.updateWorkspaceHeight(scrollRect, strokes, lineTops);
         if (zoom?.zoomAnchor) {
           // Restore the anchor after CodeMirror measures and both scroll extents have been updated.
-          this.positionZoomAnchor(zoom.zoomAnchor);
-          if (zoom.zoomAnchor.header) {
-            const scroll = this.view.scrollDOM;
-            const top = scroll.scrollTop;
-            // CodeMirror may adjust scrollTop when the zoom's scroll event reaches its viewport observer.
-            this.headerRestoreFrame = requestAnimationFrame(() => {
-              this.headerRestoreFrame = null;
-              if (scroll.scrollTop === top) return;
-              scroll.scrollTop = top;
-              this.requestRender();
-            });
-          }
+          const position = this.positionZoomAnchor(zoom.zoomAnchor);
+          if (zoom.zoomAnchor.header || zoom.iosPinch) this.restoreScrollAfterZoom(zoom.iosPinch ? position : undefined);
           this.measureImportedPages();
           lineTops.clear();
         }
@@ -2795,7 +2823,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         context.restore();
       }
 
-      private updateWorkspaceExtent(): void {
+      private updateWorkspaceExtent(keepPan = true): void {
         const scroll = this.view.scrollDOM;
         const viewportWidth = scroll.clientWidth;
         // Hidden tabs report zero geometry. Keep their scrollable width and pan until they become visible.
@@ -2853,7 +2881,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.alignScrollablePage = false;
           // Keep the natural left margin, including space already reserved for ink.
           scroll.scrollLeft = sideRoom;
-        } else if (shift !== 0 && (sideRoom || this.workspaceSideRoom || scrollLeft > 1)) {
+        } else if (keepPan && shift !== 0 && (sideRoom || this.workspaceSideRoom || scrollLeft > 1)) {
           scroll.scrollLeft = Math.max(0, scrollLeft + shift);
         }
         this.workspaceSideRoom = sideRoom;

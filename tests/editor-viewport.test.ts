@@ -18,7 +18,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       import {EditorState} from "@codemirror/state";
       import {history} from "@codemirror/commands";
       import {Decoration, EditorView, WidgetType} from "@codemirror/view";
-      import {editorInfoField, imageEmbed, MarkdownView} from "obsidian";
+      import {editorInfoField, imageEmbed, MarkdownView, Platform} from "obsidian";
       import {DrawingController} from "./src/controller";
       import {createInkEditorExtension} from "./src/editor-extension";
       import {InkDocument} from "./src/ink-store";
@@ -109,7 +109,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         get: (id) => placement(id)?.y
       };
       window.fixture = {
-        view, vector, controller, ink, zoom, noteViews, painted, notes, sync,
+        view, vector, controller, ink, zoom, noteViews, painted, notes, sync, platform: Platform,
         layout() {
           const bounds = (element) => {
             const {left, top, width, height} = element.getBoundingClientRect();
@@ -183,7 +183,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         contents: `
           import {StateField} from "@codemirror/state";
           export const editorInfoField = StateField.define({create: () => null, update: value => value});
-          export const Platform = {isMobile: true};
+          export const Platform = {isMobile: true, isIosApp: false};
           export class MarkdownView {}
           export class Component {load() {} unload() {}}
           export class Modal {}
@@ -1225,6 +1225,76 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         && Math.abs(sample.horizontalBar - baseline.horizontalBar) < 0.2
         && Math.abs(sample.thumbBorder - baseline.thumbBorder) < 1, JSON.stringify(sample));
     }
+
+    const iosPinch = await page.evaluate(`(async () => {
+      const { view, notes, platform } = fixture;
+      const ink = notes.get("Synced Note.md");
+      const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+      const scroller = view.scrollDOM;
+      const guide = view.dom.querySelector(".modern-draw-margin-guide");
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      platform.isIosApp = true;
+      scroller.scrollTop = 0;
+      scroller.scrollLeft = surface.workspaceSideRoom - 100;
+      await settle();
+      const bounds = scroller.getBoundingClientRect();
+      const originX = guide.getBoundingClientRect().left;
+      const contacts = spread => [-1, 1].map((side, index) => ({
+        identifier: index + 90, clientX: bounds.left + 290 + side * spread, clientY: bounds.top + 110, target: scroller
+      }));
+      const touch = (type, changedTouches, touches = changedTouches) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        scroller.dispatchEvent(Object.assign(event, { changedTouches, touches }));
+      };
+      const render = surface.render.bind(surface);
+      const frames = [];
+      surface.render = options => {
+        render(options);
+        if (!options?.zoomAnchor) return;
+        // Simulate a late correction from the host scroll observer on each zoom frame.
+        const expected = [scroller.scrollLeft, scroller.scrollTop];
+        scroller.scrollLeft += 46;
+        scroller.scrollTop += 70;
+        const interfered = scroller.scrollLeft !== expected[0] && scroller.scrollTop !== expected[1];
+        scroller.dispatchEvent(new Event("scroll"));
+        frames.push({
+          zoom: surface.noteZoom, active: Boolean(surface.pinchZoom), overflow: getComputedStyle(scroller).overflowY,
+          interfered, scroll: [scroller.scrollLeft, scroller.scrollTop], expected,
+          ruleX: guide.getBoundingClientRect().left, ruleY: guide.getBoundingClientRect().top
+        });
+        const frame = frames.at(-1);
+        frame.firstLine = view.documentTop;
+      };
+      touch("touchstart", contacts(40));
+      for (const spread of [56, 74, 100, 83, 49, 29, 40]) {
+        touch("touchmove", contacts(spread));
+        await settle();
+      }
+      const held = [scroller.scrollLeft, scroller.scrollTop];
+      scroller.scrollLeft += 46;
+      scroller.scrollTop += 70;
+      scroller.dispatchEvent(new Event("scroll"));
+      const afterHeldScroll = [scroller.scrollLeft, scroller.scrollTop];
+      touch("touchend", contacts(40), []);
+      await settle();
+      surface.render = render;
+      platform.isIosApp = false;
+      return {frames, originX, held, afterHeldScroll, after: {zoom: surface.noteZoom, overflow: getComputedStyle(scroller).overflowY}};
+    })()`) as { originX: number; frames: {
+      zoom: number; active: boolean; overflow: string; interfered: boolean; scroll: number[]; expected: number[];
+      ruleX: number; ruleY: number; firstLine: number;
+    }[]; held: number[]; afterHeldScroll: number[]; after: { zoom: number; overflow: string } };
+    assert.equal(iosPinch.frames.length, 8);
+    for (const frame of iosPinch.frames) {
+      assert.equal(frame.interfered, true, JSON.stringify(frame));
+      assert.deepEqual(frame.scroll, frame.expected);
+      if (frame.active) assert.equal(frame.overflow, "hidden");
+      assert.ok(Math.abs(frame.ruleX - iosPinch.originX) < 3
+        && Math.abs(frame.ruleY - frame.firstLine) < 0.25, JSON.stringify({ frame, origin: iosPinch.originX }));
+    }
+    assert.deepEqual(iosPinch.afterHeldScroll, iosPinch.held);
+    assert.ok(Math.abs(iosPinch.after.zoom - 1) < 0.001);
+    assert.notEqual(iosPinch.after.overflow, "hidden");
   } finally {
     await browser.close();
   }
