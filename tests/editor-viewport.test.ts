@@ -507,6 +507,17 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     const undo = page.getByRole("button", { name: "Undo ink", exact: true });
     const redo = page.getByRole("button", { name: "Redo ink", exact: true });
     const lasso = page.locator('.modern-draw-toolbar [data-tool="lasso"]');
+    await sourceImage.tap();
+    await deleteSelection.waitFor();
+    await palette.waitFor({ state: "hidden" });
+    await deleteSelection.tap();
+    assert.equal(await page.evaluate("fixture.ink.floatingImages.length"), 0);
+    assert.equal(await page.evaluate("fixture.view.state.doc.line(8).text"), "");
+    await deleteSelection.waitFor({ state: "hidden" });
+    await undo.tap();
+    assert.equal(await page.evaluate("fixture.ink.floatingImages[0].width"), 130);
+    await page.waitForSelector(".cm-line .modern-draw-floating-image img");
+
     const lassoImage = async (shiftKey = false) => {
       const points = await sourceImage.evaluate((image) => {
         const rect = image.getBoundingClientRect();
@@ -577,8 +588,18 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await page.locator('.modern-draw-toolbar [data-tool="select"]').tap();
     await resizeImage("click");
     assert.equal(await page.evaluate("fixture.view.state.doc.line(8).text"), "![[crop.png|135]]");
+    await sourceImage.click();
+    await deleteSelection.waitFor();
+    await deleteSelection.tap();
+    assert.equal(await page.evaluate("fixture.view.state.doc.line(8).text"), "");
+    await page.waitForFunction("fixture.view.contentDOM.isContentEditable");
+    await undo.tap();
+    assert.equal(await page.evaluate("fixture.view.state.doc.line(8).text"), "![[crop.png|135]]");
+    await sourceImage.click();
+    await deleteSelection.waitFor();
     await page.locator(".cm-line").first().click();
     await page.waitForFunction("fixture.view.contentDOM.isContentEditable && fixture.view.hasFocus && !document.querySelector('.modern-draw-image-focused')");
+    await deleteSelection.waitFor({ state: "hidden" });
     const centered = page.getByRole("button", { name: "Centered text canvas; switch to left" });
     const left = page.getByRole("button", { name: "Left text canvas; switch to centered" });
     const marginGuide = page.locator(".modern-draw-margin-guide");
@@ -597,25 +618,32 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const guide = document.querySelector(".modern-draw-margin-guide");
       return guide.getBoundingClientRect().right <= fixture.view.scrollDOM.getBoundingClientRect().left;
     })()`);
-    const pan = await page.evaluate(() => {
-      const { view } = (window as any).fixture;
+    const pan = await page.evaluate(async () => {
+      const { view, layout } = (window as any).fixture;
       const { scrollDOM, contentDOM } = view;
       const guide = view.dom.querySelector(".modern-draw-margin-guide") as HTMLElement;
       const viewportLeft = scrollDOM.getBoundingClientRect().left;
       const guideAtStart = guide.getBoundingClientRect();
       const pageLeft = contentDOM.getBoundingClientRect().left;
+      const headerAtStart = layout();
       const home = scrollDOM.scrollLeft;
       const leftAvailable = home;
       const rightAvailable = scrollDOM.scrollWidth - scrollDOM.clientWidth - home;
       scrollDOM.scrollLeft = home - 110;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const headerPannedLeft = layout();
       const shiftWhenPanningLeft = contentDOM.getBoundingClientRect().left - pageLeft;
       const guideWhenPanningLeft = guide.getBoundingClientRect().left;
       scrollDOM.scrollLeft = home + 110;
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const headerPannedRight = layout();
       const shiftWhenPanningRight = contentDOM.getBoundingClientRect().left - pageLeft;
       const result = { pageLeft, shiftWhenPanningLeft, shiftWhenPanningRight, leftAvailable, rightAvailable,
         opacity: Number(getComputedStyle(guide).opacity), guideWidth: guideAtStart.width, guideWhenPanningLeft,
         guideRightAtStart: guideAtStart.right, guideRightWhenPanningRight: guide.getBoundingClientRect().right, viewportLeft,
-        viewportWidth: scrollDOM.clientWidth };
+        viewportWidth: scrollDOM.clientWidth,
+        titleShift: [headerPannedLeft.title.left - headerAtStart.title.left, headerPannedRight.title.left - headerAtStart.title.left],
+        propertiesShift: [headerPannedLeft.properties.left - headerAtStart.properties.left, headerPannedRight.properties.left - headerAtStart.properties.left] };
       scrollDOM.scrollLeft = home;
       return result;
     });
@@ -623,6 +651,8 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.ok(pan.rightAvailable >= pan.viewportWidth - 1);
     assert.equal(pan.shiftWhenPanningLeft, 110);
     assert.equal(pan.shiftWhenPanningRight, -110);
+    assert.deepEqual(pan.titleShift, [110, -110]);
+    assert.deepEqual(pan.propertiesShift, [110, -110]);
     assert.equal(pan.guideWidth, 1);
     assert.equal(pan.opacity, 0.15);
     assert.ok(pan.guideRightAtStart <= pan.viewportLeft);
@@ -632,6 +662,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await left.tap();
     await centered.waitFor();
     await marginGuide.waitFor({ state: "hidden" });
+    await page.locator(".inline-title.modern-draw-pinned-header").waitFor();
     await centered.tap();
     await left.waitFor();
     await page.waitForFunction((pageLeft) => (window as any).fixture.view.contentDOM.getBoundingClientRect().left === pageLeft, pan.pageLeft);

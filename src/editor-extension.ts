@@ -9,6 +9,7 @@ import {
   lassoIntersectsRectangle,
   pointInRectangle,
   rectanglesIntersect,
+  relativeRectangle,
   simplifyPoints,
   STYLUS_SAMPLE_DISTANCE,
   type Rectangle,
@@ -25,7 +26,7 @@ import { InkControls } from "./ink-controls";
 import { createStrokeOutline, inkDisplayColor, outlineToSvgPath } from "./ink-renderer";
 import { LocalInkStyle, moveInkPreset, toggleInkPreset, updateInkPreset } from "./ink-style";
 import { lassoTextDrop, lassoTextRanges, pointerHitsSelectedText } from "./lasso-text";
-import { FloatingImageManager } from "./floating-images";
+import { FloatingImageManager, type ImageSelectionItem } from "./floating-images";
 import { imageDeletionRanges } from "./image-syntax";
 import { resolveAnchor } from "./anchors";
 import { measureDrawingScale, scaleDrawingContent } from "./drawing-scale";
@@ -534,6 +535,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.document = document;
         this.clearSelection();
         this.unsubscribeDocument = document.subscribe((persist) => {
+          if (this.selectedFloatingImageIds.size) {
+            const imageIds = new Set(document.floatingImages.map(({ id }) => id));
+            for (const id of this.selectedFloatingImageIds) {
+              if (!imageIds.has(id)) this.selectedFloatingImageIds.delete(id);
+            }
+          }
           if (!persist) {
             this.surfaceUndoStack = [];
             this.surfaceRedoStack = [];
@@ -721,7 +728,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private applyPinnedHeader(): void {
-        const enabled = dependencies.controller.settings.pinHeaderDuringHorizontalScroll;
+        const enabled = this.noteLayout === "center" && dependencies.controller.settings.pinHeaderDuringHorizontalScroll;
         const offset = enabled ? this.view.scrollDOM.scrollLeft - this.workspaceLeft : 0;
         for (const element of this.headerElements()) {
           element.classList.toggle("modern-draw-pinned-header", enabled);
@@ -935,11 +942,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.requestRender();
           return;
         }
-        if (deleteKey && !this.view.state.readOnly && (this.lassoTextSelection().length > 0
-          || this.hasSelection() && selection.ranges.every((range) => range.empty))) {
+        if (deleteKey && (this.lassoTextSelection().length > 0 || selection.ranges.every((range) => range.empty))
+          && this.deleteSelection()) {
           event.preventDefault();
           event.stopPropagation();
-          this.deleteSelection();
           return;
         }
         if (this.activeTool !== "select" && (this.view.contentDOM.contains(event.target as Node)
@@ -1645,6 +1651,8 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (event.shiftKey && this.selectedFloatingImageIds.has(imageId)) {
           this.selectedFloatingImageIds.delete(imageId);
           this.floatingImages.showSelection(this.selectedFloatingImageIds);
+          this.floatingImages.focusImage(null);
+          this.updateTypingLock();
           this.requestRender();
           return;
         }
@@ -1724,18 +1732,28 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           ? this.view.state.selection.ranges.filter((range) => !range.empty) : [];
       }
 
-      private deleteSelection(): void {
+      private cursorImageSelection(viewport: DOMRect): ImageSelectionItem | undefined {
+        if (this.activeTool !== "select" || this.hasSelection()) return undefined;
+        return this.floatingImages.focusedSelection(viewport);
+      }
+
+      private deleteSelection(): boolean {
+        if (!this.document || this.view.state.readOnly) return false;
         const textRanges = this.lassoTextSelection();
-        if (!this.document || this.view.state.readOnly || !(this.hasSelection() || textRanges.length)) return;
+        const cursorImage = this.cursorImageSelection(this.view.scrollDOM.getBoundingClientRect());
+        if (!(this.hasSelection() || textRanges.length || cursorImage)) return false;
         const selectedRegions = this.regionSurface.surface.screenRegions()
           .flatMap(({ region }) => this.selectedRegionIds.has(region.id) ? [region] : []);
         const regions = selectedRegions.map((region) => ({ ...region, deleted: true }));
         const document = this.document;
-        const images = document.floatingImages.flatMap((image, index) => this.selectedFloatingImageIds.has(image.id)
+        const focusedId = cursorImage && "id" in cursorImage ? cursorImage.id : undefined;
+        const images = document.floatingImages.flatMap((image, index) => (image.id === focusedId || this.selectedFloatingImageIds.has(image.id))
           ? [{ index, image: cloneFloatingImages([image])[0] }] : []);
-        if (images.length || textRanges.length) {
+        const inlineImage = cursorImage && "from" in cursorImage ? cursorImage : undefined;
+        if (images.length || textRanges.length || inlineImage) {
           const imageRanges = imageDeletionRanges(this.view.state.doc.toString(), images.map(({ image }) => image));
           const ranges = [...textRanges, ...imageRanges.map(({ from, to }) => EditorSelection.range(from, to))];
+          if (inlineImage) ranges.push(EditorSelection.range(inlineImage.from, inlineImage.to));
           const changes = ranges.length ? EditorSelection.create(ranges).ranges.map(({ from, to }) => ({ from, to })) : [];
           const strokes = document.strokes.flatMap((stroke, index) => this.selectedStrokeIds.has(stroke.id) ? [{ stroke, index }] : []);
           this.view.dispatch({
@@ -1747,9 +1765,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
             userEvent: "delete"
           });
           this.clearSelection();
+          this.floatingImages.focusImage(null);
+          this.updateTypingLock();
           this.requestRender();
-          return;
+          return true;
         }
+        if (!this.hasSelection()) return false;
         document.commitState(document.strokes.filter(({ id }) => !this.selectedStrokeIds.has(id)),
           document.floatingImages, document.verticalSpaces, true, mergeSnapshotRegions(document.snapshotRegions, regions));
         this.recordSurfaceAction({ kind: "ink" });
@@ -1757,6 +1778,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.selectedRegionIds.clear();
         this.preferInkUndo = true;
         this.requestRender();
+        return true;
       }
 
       private scaleNote(factor: number): void {
@@ -2178,10 +2200,11 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.drawStroke(stroke, scrollRect, buffer, lineTops, selectedWithText.has(stroke.id) ? textSelectionColor : undefined);
         }
         if (this.activeStroke && !this.doubleTap.tracking) this.drawStroke(this.activeStroke, scrollRect, buffer, lineTops);
-        const selectionBounds = this.selectionOverlayBounds(scrollRect);
+        const cursorImage = this.cursorImageSelection(scrollRect);
+        const selectionBounds = this.selectionOverlayBounds(scrollRect, cursorImage?.bounds);
         this.drawSelection(selectionBounds);
         this.drawSpaceIndicator(scrollRect);
-        this.updateSelectionToolbar(hostRect, scrollRect, selectionBounds);
+        this.updateSelectionToolbar(hostRect, scrollRect, selectionBounds, Boolean(cursorImage));
       }
 
       private positionMarginGuide(viewport: DOMRect): void {
@@ -2416,8 +2439,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         }
       }
 
-      private updateSelectionToolbar(hostRect: DOMRect, scrollRect: DOMRect, bounds: Rectangle | null): void {
-        if (!bounds || this.selectionMode === "lasso" || (this.activeTool !== "lasso" && !this.selectedStrokeIds.size)) {
+      private updateSelectionToolbar(hostRect: DOMRect, scrollRect: DOMRect, bounds: Rectangle | null, focusedImage: boolean): void {
+        const cursorImageSelected = this.activeTool === "select" && (focusedImage || this.selectedFloatingImageIds.size > 0);
+        if (!bounds || this.selectionMode === "lasso" || (this.activeTool !== "lasso" && !cursorImageSelected && !this.selectedStrokeIds.size)) {
           this.selectionToolbar.classList.add("is-hidden");
           return;
         }
@@ -2437,8 +2461,8 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.selectionToolbar.style.top = `${canvasTop + menuTop}px`;
       }
 
-      private selectionOverlayBounds(viewport: DOMRect): Rectangle | null {
-        let bounds = this.selectedBounds();
+      private selectionOverlayBounds(viewport: DOMRect, cursorImageBounds?: Rectangle): Rectangle | null {
+        let bounds = cursorImageBounds ?? this.selectedBounds();
         const include = (rectangle: Rectangle) => { bounds = bounds ? mergeRectangles(bounds, rectangle) : rectangle; };
         const ranges = this.lassoTextSelection();
         if (ranges.length) {
@@ -2769,14 +2793,6 @@ function mergeRectangles(first: Rectangle, second: Rectangle): Rectangle {
   };
 }
 
-function relativeRectangle(bounds: Rectangle, viewport: DOMRect): Rectangle {
-  return {
-    left: bounds.left - viewport.left,
-    top: bounds.top - viewport.top,
-    right: bounds.right - viewport.left,
-    bottom: bounds.bottom - viewport.top
-  };
-}
 
 function stopEvent(event: Event): void {
   event.stopPropagation();

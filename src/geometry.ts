@@ -10,6 +10,15 @@ export interface Rectangle {
   bottom: number;
 }
 
+export function relativeRectangle(bounds: Rectangle, origin: Rectangle): Rectangle {
+  return {
+    left: bounds.left - origin.left,
+    top: bounds.top - origin.top,
+    right: bounds.right - origin.left,
+    bottom: bounds.bottom - origin.top
+  };
+}
+
 export function distanceToSegment(point: ScreenPoint, start: ScreenPoint, end: ScreenPoint): number {
   const deltaX = end.x - start.x;
   const deltaY = end.y - start.y;

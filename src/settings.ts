@@ -222,7 +222,7 @@ export class ModernDrawSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("Pin title and properties horizontally")
-      .setDesc("Keep the inline note title and Properties block visible while panning across the drawing canvas.")
+      .setDesc("Keep the inline note title and Properties block visible while panning horizontally in Centered view.")
       .addToggle((toggle) =>
         toggle.setValue(this.plugin.settings.pinHeaderDuringHorizontalScroll).onChange(async (value) => {
           await this.plugin.updateSetting("pinHeaderDuringHorizontalScroll", value);

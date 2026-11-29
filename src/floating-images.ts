@@ -1,6 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import { Component, MarkdownRenderer, Platform, setIcon, type App } from "obsidian";
-import type { Rectangle, ScreenPoint } from "./geometry";
+import { relativeRectangle, type Rectangle, type ScreenPoint } from "./geometry";
 import type { InkDocument } from "./ink-store";
 import { findImageSyntaxRanges, resizeImageSyntax, selectImageSyntaxRange } from "./image-syntax";
 import { createStrokeId, type FloatingImagePlacement, type StrokeAnchor } from "./model";
@@ -24,6 +24,8 @@ interface InlineImageSelectionItem {
   to: number;
   bounds: Rectangle;
 }
+
+export type ImageSelectionItem = FloatingImageSelectionItem | InlineImageSelectionItem;
 
 /** Adds persistent, line-anchored floating behavior to Live Preview image widgets. */
 export class FloatingImageManager {
@@ -123,8 +125,17 @@ export class FloatingImageManager {
       this.focusedImage?.classList.remove("modern-draw-image-focused");
       this.focusedImage = image;
       image?.classList.add("modern-draw-image-focused");
+      this.onLayoutChanged();
     }
     return image;
+  }
+
+  focusedSelection(relativeTo: DOMRect): ImageSelectionItem | undefined {
+    const embed = this.focusedImage;
+    if (!embed?.isConnected || embed.closest("[hidden]")) return;
+    const id = this.placementIdForTarget(embed);
+    return id ? { id, bounds: relativeRectangle(embed.getBoundingClientRect(), relativeTo) }
+      : this.inlineSelectionItem(embed, relativeTo);
   }
 
   /**
@@ -147,16 +158,7 @@ export class FloatingImageManager {
       if (embed.closest("[hidden]")) continue;
       const id = embed.dataset.modernDrawPlacementId;
       if (!id) continue;
-      const rect = embed.getBoundingClientRect();
-      items.push({
-        id,
-        bounds: {
-          left: rect.left - relativeTo.left,
-          top: rect.top - relativeTo.top,
-          right: rect.right - relativeTo.left,
-          bottom: rect.bottom - relativeTo.top
-        }
-      });
+      items.push({ id, bounds: relativeRectangle(embed.getBoundingClientRect(), relativeTo) });
     }
     return items;
   }
@@ -164,22 +166,24 @@ export class FloatingImageManager {
   inlineSelectionItems(relativeTo: DOMRect): InlineImageSelectionItem[] {
     const items: InlineImageSelectionItem[] = [];
     for (const embed of this.view.contentDOM.querySelectorAll<HTMLElement>(".image-embed:not(.modern-draw-floating-image)")) {
-      if (embed.closest("[hidden], .markdown-embed") || embed.closest(".cm-content") !== this.view.contentDOM) continue;
-      const rect = embed.querySelector("img")?.getBoundingClientRect();
-      if (!rect?.width || !rect.height) continue;
-      const identity = this.identityFor(embed);
-      const syntax = identity && this.syntaxFor(embed, identity);
-      if (!syntax) continue;
-      items.push({
-        from: syntax.sourceLine.from + syntax.localRange.from,
-        to: syntax.sourceLine.from + syntax.localRange.to,
-        bounds: {
-          left: rect.left - relativeTo.left, top: rect.top - relativeTo.top,
-          right: rect.right - relativeTo.left, bottom: rect.bottom - relativeTo.top
-        }
-      });
+      const item = this.inlineSelectionItem(embed, relativeTo);
+      if (item) items.push(item);
     }
     return items;
+  }
+
+  private inlineSelectionItem(embed: HTMLElement, relativeTo: DOMRect): InlineImageSelectionItem | undefined {
+    if (embed.closest("[hidden], .markdown-embed") || embed.closest(".cm-content") !== this.view.contentDOM) return;
+    const rect = embed.querySelector("img")?.getBoundingClientRect();
+    if (!rect?.width || !rect.height) return;
+    const identity = this.identityFor(embed);
+    const syntax = identity && this.syntaxFor(embed, identity);
+    if (!syntax) return;
+    return {
+      from: syntax.sourceLine.from + syntax.localRange.from,
+      to: syntax.sourceLine.from + syntax.localRange.to,
+      bounds: relativeRectangle(rect, relativeTo)
+    };
   }
 
   showSelection(selectedIds: ReadonlySet<string>, dragDelta: ScreenPoint | null = null): void {
