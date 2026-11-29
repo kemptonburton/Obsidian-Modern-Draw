@@ -19,6 +19,12 @@ export interface FloatingImageSelectionItem {
   bounds: Rectangle;
 }
 
+interface InlineImageSelectionItem {
+  from: number;
+  to: number;
+  bounds: Rectangle;
+}
+
 /** Adds persistent, line-anchored floating behavior to Live Preview image widgets. */
 export class FloatingImageManager {
   private readonly observer: MutationObserver;
@@ -30,6 +36,7 @@ export class FloatingImageManager {
   private readonly persistentEmbeds = new Map<string, { host: HTMLDivElement; component: Component; source: string }>();
   private spaceShift?: { factors: ReadonlyMap<string, number>; delta: ScreenPoint };
   private focusedImage?: HTMLElement;
+  private finishDrag?: () => void;
   private readonly onScroll = (): void => this.refresh();
 
   constructor(
@@ -70,6 +77,7 @@ export class FloatingImageManager {
 
   destroy(): void {
     this.destroyed = true;
+    this.finishDrag?.();
     this.focusImage(null);
     this.observer.disconnect();
     this.view.scrollDOM.removeEventListener("scroll", this.onScroll);
@@ -102,6 +110,10 @@ export class FloatingImageManager {
 
   get hasFocusedImage(): boolean {
     return this.focusedImage?.isConnected === true;
+  }
+
+  get isDragging(): boolean {
+    return this.finishDrag !== undefined;
   }
 
   focusImage(target: EventTarget | null): HTMLElement | undefined {
@@ -143,6 +155,27 @@ export class FloatingImageManager {
           top: rect.top - relativeTo.top,
           right: rect.right - relativeTo.left,
           bottom: rect.bottom - relativeTo.top
+        }
+      });
+    }
+    return items;
+  }
+
+  inlineSelectionItems(relativeTo: DOMRect): InlineImageSelectionItem[] {
+    const items: InlineImageSelectionItem[] = [];
+    for (const embed of this.view.contentDOM.querySelectorAll<HTMLElement>(".image-embed:not(.modern-draw-floating-image)")) {
+      if (embed.closest("[hidden], .markdown-embed") || embed.closest(".cm-content") !== this.view.contentDOM) continue;
+      const rect = embed.querySelector("img")?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) continue;
+      const identity = this.identityFor(embed);
+      const syntax = identity && this.syntaxFor(embed, identity);
+      if (!syntax) continue;
+      items.push({
+        from: syntax.sourceLine.from + syntax.localRange.from,
+        to: syntax.sourceLine.from + syntax.localRange.to,
+        bounds: {
+          left: rect.left - relativeTo.left, top: rect.top - relativeTo.top,
+          right: rect.right - relativeTo.left, bottom: rect.bottom - relativeTo.top
         }
       });
     }
@@ -407,7 +440,7 @@ export class FloatingImageManager {
   }
 
   private beginDrag(event: PointerEvent, embed: HTMLElement): void {
-    if (!this.canEditImages() || this.view.state.readOnly || event.button !== 0 || !event.isPrimary) return;
+    if (!this.canEditImages() || this.view.state.readOnly || this.isDragging || event.button !== 0 || !event.isPrimary) return;
     const identity = this.identityFor(embed);
     const placement = identity ? this.findPlacement(identity) : null;
     if ((event.target as Element | null)?.closest(".image-resize-corner")) {
@@ -421,6 +454,8 @@ export class FloatingImageManager {
       "button, a, [role=button], .clickable-icon, .embed-action, .embed-actions, .modern-draw-image-action-group"
     )) return;
     if (!placement) return;
+    const document = this.getDocument();
+    if (!document) return;
     event.preventDefault();
     event.stopImmediatePropagation();
     const pointerId = event.pointerId;
@@ -453,31 +488,39 @@ export class FloatingImageManager {
       nextY = startY + (moveEvent.clientY - startClientY) / scale;
       if (dragFrame === null) dragFrame = requestAnimationFrame(paintDrag);
     };
-    const end = (endEvent: PointerEvent): void => {
-      if (endEvent.pointerId !== pointerId) return;
-      endEvent.preventDefault();
-      endEvent.stopImmediatePropagation();
+    const finish = (commit: boolean) => {
       window.removeEventListener("pointermove", move, true);
       window.removeEventListener("pointerup", end, true);
       window.removeEventListener("pointercancel", end, true);
+      this.finishDrag = undefined;
       if (dragFrame !== null) cancelAnimationFrame(dragFrame);
       this.onExtentPreview(null);
-      if (identity) this.applyCoordinates(embed, nextX, nextY, identity);
+      if (commit && identity) this.applyCoordinates(embed, nextX, nextY, identity);
       embed.style.removeProperty("translate");
       // Clean up values left by builds that used transform custom properties.
       embed.style.removeProperty("--modern-draw-drag-x");
       embed.style.removeProperty("--modern-draw-drag-y");
       embed.classList.remove("is-dragging");
+      if (!commit) {
+        this.onLayoutChanged();
+        return;
+      }
       const moved = Math.hypot(nextX - startX, nextY - startY) > 3;
       if (moved) this.suppressNextZoom(embed);
-      const document = this.getDocument();
-      if (!document) return;
+      if (this.getDocument() !== document) return;
       document.commitFloatingImages(document.floatingImages.map((image) =>
         image.id === placement.id ? { ...image, x: nextX, y: nextY } : image
       ));
       this.refresh();
       this.onLayoutChanged();
     };
+    const end = (endEvent: PointerEvent): void => {
+      if (endEvent.pointerId !== pointerId) return;
+      endEvent.preventDefault();
+      endEvent.stopImmediatePropagation();
+      finish(endEvent.type === "pointerup");
+    };
+    this.finishDrag = () => finish(false);
     window.addEventListener("pointermove", move, true);
     window.addEventListener("pointerup", end, true);
     window.addEventListener("pointercancel", end, true);

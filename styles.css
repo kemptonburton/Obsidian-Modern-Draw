@@ -423,7 +423,8 @@
   z-index: 31;
 }
 
-.modern-draw-selection-toolbar.is-hidden {
+.modern-draw-selection-toolbar.is-hidden,
+.modern-draw-selection-toolbar button[hidden] {
   display: none;
 }
 

@@ -16,6 +16,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
   const bundle = await build({
     stdin: { resolveDir: process.cwd(), contents: `
       import {EditorState} from "@codemirror/state";
+      import {history} from "@codemirror/commands";
       import {Decoration, EditorView, WidgetType} from "@codemirror/view";
       import {editorInfoField, imageEmbed, MarkdownView} from "obsidian";
       import {DrawingController} from "./src/controller";
@@ -66,8 +67,12 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const imageRow = 8;
       const state = EditorState.create({
         doc: "test line\\n".repeat(imageRow - 1) + "![[crop.png]]\\n" + "test line\\n".repeat(400 - imageRow),
-        extensions: [editorInfoField.init(() => owner), extension, EditorView.decorations.compute(["doc"], ({doc}) =>
-          Decoration.set([Decoration.widget({widget: new ImageWidget()}).range(doc.line(imageRow).from)]))]
+        extensions: [editorInfoField.init(() => owner), EditorState.allowMultipleSelections.of(true), history(), extension,
+          EditorView.decorations.compute(["doc"], ({doc}) => {
+            const imageLine = doc.line(imageRow);
+            return imageLine.text.includes("![[crop.png")
+              ? Decoration.set([Decoration.widget({widget: new ImageWidget()}).range(imageLine.from)]) : Decoration.none;
+          })]
       });
       const anchor = state.doc.line(imageRow);
       ink.commitFloatingImages([{id: "registration-image", source: "crop.png", occurrence: 0,
@@ -230,6 +235,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         .cm-line { line-height: 24px; }
         .inline-title { line-height: 32px; font-size: 26px; }
         .metadata-container { height: 48px; }
+        .modern-draw-selection-toolbar { position: absolute; }
       `
     });
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
@@ -392,19 +398,19 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       return ink.strokes.slice(-2).map(stroke => stroke.pressureSensitive ?? true);
     })()`);
     assert.deepEqual(pressureModes, [false, true]);
-    const penPath = (points: number[][]) => page.evaluate((coordinates) => {
+    const penPath = (points: number[][], shiftKey = false) => page.evaluate(({ coordinates, shiftKey }) => {
       const { view, ink } = (window as any).fixture;
       const rect = view.scrollDOM.getBoundingClientRect();
       const before = ink.strokes.length;
       coordinates.forEach(([x, y], index) => {
         const type = index === 0 ? "pointerdown" : index === coordinates.length - 1 ? "pointerup" : "pointermove";
         view.scrollDOM.dispatchEvent(new PointerEvent(type, {
-          bubbles: true, cancelable: true, isPrimary: true, pointerType: "pen", pointerId: 63,
+          bubbles: true, cancelable: true, isPrimary: true, pointerType: "pen", pointerId: 63, shiftKey,
           clientX: rect.left + x, clientY: rect.top + y, button: 0, buttons: type === "pointerup" ? 0 : 1
         }));
       });
       return ink.strokes.length - before;
-    }, points);
+    }, { coordinates: points, shiftKey });
     await page.locator('.modern-draw-toolbar [data-tool="select"]').tap();
     assert.equal(await penPath([[610, 80], [630, 85], [650, 90]]), 0);
     await page.evaluate(`fixture.controller.updateSettings({...fixture.controller.settings,
@@ -455,8 +461,120 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     };
     await resizeImage("tap");
     assert.equal(await page.evaluate("fixture.ink.floatingImages[0].width"), 130);
+
+    const drag = await sourceImage.evaluate((target) => {
+      const { view, ink } = (window as any).fixture;
+      const rect = target.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      const scrollStart = [view.scrollDOM.scrollLeft, view.scrollDOM.scrollTop];
+      const before = ink.floatingImages[0];
+      const gesture = {
+        touch(type: string, touchType: string) {
+          const event = new Event(type, { bubbles: true, cancelable: true });
+          const contact = { identifier: 64, clientX: x, clientY: y, target, touchType };
+          Object.assign(event, { changedTouches: [contact], touches: type === "touchend" ? [] : [contact] });
+          return target.dispatchEvent(event);
+        },
+        pointer(type: string, dx: number, dy: number) {
+          target.dispatchEvent(new PointerEvent(type, {
+            bubbles: true, cancelable: true, isPrimary: true, pointerType: "pen", pointerId: 64,
+            clientX: x + dx, clientY: y + dy, button: 0, buttons: type === "pointerup" || type === "pointercancel" ? 0 : 1
+          }));
+        }
+      };
+      const pencilTouchStart = gesture.touch("touchstart", "stylus");
+      gesture.pointer("pointerdown", 0, 0);
+      const pencilTouchMove = gesture.touch("touchmove", "stylus");
+      gesture.pointer("pointermove", 24, 35);
+      gesture.pointer("pointerup", 24, 35);
+      gesture.touch("touchend", "stylus");
+      const moved = ink.floatingImages[0];
+      gesture.pointer("pointerdown", 0, 0);
+      gesture.pointer("pointermove", 12, 12);
+      gesture.pointer("pointercancel", 12, 12);
+      const fingerTouchStart = gesture.touch("touchstart", "direct");
+      gesture.touch("touchend", "direct");
+      return { pencilTouchStart, pencilTouchMove, fingerTouchStart, delta: [moved.x - before.x, moved.y - before.y],
+        canceled: ink.floatingImages[0].x === moved.x && ink.floatingImages[0].y === moved.y,
+        scroll: [view.scrollDOM.scrollLeft - scrollStart[0], view.scrollDOM.scrollTop - scrollStart[1]] };
+    });
+    assert.deepEqual(drag, { pencilTouchStart: false, pencilTouchMove: false, fingerTouchStart: true,
+      delta: [24, 35], canceled: true, scroll: [0, 0] });
+
+    const deleteSelection = page.getByRole("button", { name: "Delete selection", exact: true });
+    const palette = page.getByRole("button", { name: "Change selected ink color", exact: true });
+    const undo = page.getByRole("button", { name: "Undo ink", exact: true });
+    const redo = page.getByRole("button", { name: "Redo ink", exact: true });
+    const lasso = page.locator('.modern-draw-toolbar [data-tool="lasso"]');
+    const lassoImage = async (shiftKey = false) => {
+      const points = await sourceImage.evaluate((image) => {
+        const rect = image.getBoundingClientRect();
+        const scroll = image.closest(".cm-scroller")!.getBoundingClientRect();
+        const x = rect.left + rect.width / 2 - scroll.left;
+        const y = rect.top + rect.height / 2 - scroll.top;
+        return [[x - 8, y - 8], [x + 8, y - 8], [x + 8, y + 8], [x - 8, y + 8], [x - 8, y - 8]];
+      });
+      await penPath(points, shiftKey);
+      await deleteSelection.waitFor();
+    };
+    await lasso.tap();
+    await lassoImage();
+    await palette.waitFor({ state: "hidden" });
+    await deleteSelection.tap();
+    assert.equal(await page.evaluate("fixture.ink.floatingImages.length"), 0);
+    assert.equal(await page.evaluate("fixture.view.state.doc.line(8).text"), "");
+    await undo.tap();
+    assert.equal(await page.evaluate("fixture.ink.floatingImages[0].width"), 130);
+    assert.equal(await page.evaluate("fixture.view.state.doc.line(8).text"), "![[crop.png]]");
+    await redo.tap();
+    assert.equal(await page.evaluate("fixture.ink.floatingImages.length"), 0);
+    await undo.tap();
+
     await page.evaluate("fixture.ink.commitFloatingImages([])");
-    await page.waitForFunction("!document.querySelector('.cm-line .image-embed').classList.contains('modern-draw-floating-image')");
+    await page.waitForFunction("document.querySelector('.cm-line .image-embed:not(.modern-draw-floating-image)')");
+    await lassoImage();
+    await palette.waitFor({ state: "hidden" });
+    await deleteSelection.tap();
+    assert.equal(await page.evaluate("fixture.view.state.doc.line(8).text"), "");
+    await sourceImage.waitFor({ state: "detached" });
+    await undo.tap();
+    await sourceImage.waitFor();
+
+    const textPath = await page.evaluate<number[][]>(`(() => {
+      const { view } = fixture;
+      const viewport = view.scrollDOM.getBoundingClientRect();
+      const { from, to } = view.state.doc.line(3);
+      const x1 = view.coordsForChar(from).left - viewport.left - 1;
+      const x2 = view.coordsForChar(to - 1).right - viewport.left + 1;
+      const { top, bottom } = view.coordsForChar(from);
+      const y = (top + bottom) / 2 - viewport.top;
+      return [[x1, y - 3], [x2, y - 3], [x2, y + 3], [x1, y + 3], [x1, y - 3]];
+    })()`);
+    await penPath(textPath);
+    await deleteSelection.waitFor();
+    await palette.waitFor({ state: "hidden" });
+    await deleteSelection.tap();
+    assert.equal(await page.evaluate("fixture.view.state.doc.line(3).text"), "");
+    assert.equal(await page.evaluate("fixture.view.state.doc.line(4).text"), "test line");
+    await undo.tap();
+    const y = textPath[0][1];
+    await page.locator('.modern-draw-toolbar [data-tool="pen"]').tap();
+    assert.equal(await penPath([[315, y], [330, y], [345, y]]), 1);
+    const mixedStroke = await page.evaluate("fixture.ink.strokes.at(-1).id");
+    await lasso.tap();
+    await penPath(textPath);
+    await lassoImage(true);
+    await penPath([[306, y - 8], [354, y - 8], [354, y + 8], [306, y + 8], [306, y - 8]], true);
+    await palette.waitFor();
+    await deleteSelection.tap();
+    assert.deepEqual(await page.evaluate("[fixture.view.state.doc.line(3).text, fixture.view.state.doc.line(8).text]"), ["", ""]);
+    assert.equal(await page.evaluate((id) => (window as any).fixture.ink.strokes.some((stroke: { id: string }) => stroke.id === id), mixedStroke), false);
+    await undo.tap();
+    assert.deepEqual(await page.evaluate("[fixture.view.state.doc.line(3).text, fixture.view.state.doc.line(8).text]"), ["test line", "![[crop.png]]"]);
+    assert.equal(await page.evaluate((id) => (window as any).fixture.ink.strokes.some((stroke: { id: string }) => stroke.id === id), mixedStroke), true);
+
+    await page.locator('.modern-draw-toolbar [data-tool="select"]').tap();
     await resizeImage("click");
     assert.equal(await page.evaluate("fixture.view.state.doc.line(8).text"), "![[crop.png|135]]");
     await page.locator(".cm-line").first().click();

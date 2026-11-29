@@ -37,7 +37,8 @@ export function guardDrawingTouches(
   hasInkGesture: () => boolean,
   isControl: (target: EventTarget | null) => boolean,
   onPinch?: (gesture: PinchGesture) => void,
-  onPinchEnd?: () => void
+  onPinchEnd?: () => void,
+  blocksTouchStart?: (touch: Touch) => boolean
 ): () => void {
   const listeners = new AbortController();
   const blockedTouches = new Set<number>();
@@ -53,7 +54,7 @@ export function guardDrawingTouches(
     let block = drawing;
     for (let index = 0; index < event.changedTouches.length; index += 1) {
       const touch = event.changedTouches[index];
-      if (drawing || (starting && inPalmRest(touch, viewport, getSettings()))) {
+      if (drawing || (starting && (inPalmRest(touch, viewport, getSettings()) || blocksTouchStart?.(touch)))) {
         blockedTouches.add(touch.identifier);
       } else if (onPinch && starting) {
         const bounds = viewport.getBoundingClientRect();
