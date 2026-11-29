@@ -111,6 +111,16 @@
   transform-origin: top left;
 }
 
+.cm-scroller.modern-draw-zoomed > .cm-sizer > :is(.inline-title, .metadata-container) {
+  box-sizing: border-box;
+  width: calc(100% / var(--modern-draw-note-zoom));
+  zoom: calc(1 / var(--modern-draw-note-zoom));
+}
+
+.cm-scroller.modern-draw-zoomed:has(> .modern-draw-ink-layer[data-layout="center"]) > .cm-sizer > :is(.inline-title, .metadata-container) {
+  margin-inline-start: calc((100% - 100% / var(--modern-draw-note-zoom)) / 2);
+}
+
 /* Keep the same line breaks as the note surface scales. */
 .cm-scroller:has(> .modern-draw-ink-layer) > :is(.cm-sizer, .cm-content) {
   flex-shrink: 0;

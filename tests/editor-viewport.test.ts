@@ -110,7 +110,8 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       context.fill = function (...args) {
         const {a, d, e, f} = this.getTransform();
         const rect = canvas.getBoundingClientRect();
-        const stroke = args[0] instanceof Path2D ? ink.strokes[strokeIndex++] : undefined;
+        const stroke = !(args[0] instanceof Path2D) ? undefined : this.fillStyle === "#123456"
+          ? ink.strokes.find(({ id }) => id === "left-margin") : ink.strokes[strokeIndex++];
         if (stroke) {
           const y = rect.top + (f + d * stroke.points[0].y) * rect.height / canvas.height;
           painted.set(stroke.id, y);
@@ -235,6 +236,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         .cm-line { line-height: 24px; }
         .inline-title { line-height: 32px; font-size: 26px; }
         .metadata-container { height: 48px; }
+        .metadata-container.is-collapsed { height: 16px; }
         .modern-draw-selection-toolbar { position: absolute; }
       `
     });
@@ -347,12 +349,14 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         assert.ok(Math.abs(zoomed[key][dimension] - layout[key][dimension]) < 1, JSON.stringify(zoomed[key]));
       }
     }
-    for (const key of ["title", "properties", "text"] as const) {
-      assert.ok(Math.abs(zoomed[key].width - layout[key].width * 0.36) < 1, JSON.stringify(zoomed[key]));
-      assert.ok(Math.abs(zoomed[key].left - zoomed.text.left) < 1, JSON.stringify(zoomed[key]));
-    }
+    assert.ok(Math.abs(zoomed.text.width - layout.text.width * 0.36) < 1, JSON.stringify(zoomed.text));
     for (const key of ["title", "properties"] as const) {
-      assert.ok(Math.abs(zoomed[key].height - layout[key].height * 0.36) < 1, JSON.stringify(zoomed[key]));
+      for (const dimension of ["width", "height"] as const) {
+        assert.ok(Math.abs(zoomed[key][dimension] - layout[key][dimension]) < 1,
+          JSON.stringify({ key, dimension, before: layout[key], after: zoomed[key] }));
+      }
+      assert.ok(Math.abs(zoomed[key].left - layout[key].left) < 1,
+        JSON.stringify({ key, before: layout[key], after: zoomed[key] }));
     }
     await page.getByRole("button", { name: "Reset zoom", exact: true }).tap();
     await page.waitForFunction("Math.abs(fixture.view.scaleY - 1) < 0.005");
@@ -618,6 +622,25 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const guide = document.querySelector(".modern-draw-margin-guide");
       return guide.getBoundingClientRect().right <= fixture.view.scrollDOM.getBoundingClientRect().left;
     })()`);
+    await page.evaluate("fixture.view.scrollDOM.scrollTop = 0");
+    await page.waitForFunction("fixture.painted.has('left-margin')");
+    const pageTops = `(() => ({
+      ink: fixture.painted.get("left-margin"),
+      guide: fixture.view.dom.querySelector(".modern-draw-margin-guide").getBoundingClientRect().top,
+      text: fixture.layout().text.top,
+      image: fixture.view.contentDOM.querySelector(".image-embed img").getBoundingClientRect().top
+    }))()`;
+    const expandedTops = await page.evaluate<Record<string, number>>(pageTops);
+    const properties = page.locator(".metadata-container");
+    await properties.evaluate(element => element.classList.add("is-collapsed"));
+    await page.waitForFunction(`${pageTops}.guide < ${expandedTops.guide} - 30`);
+    const collapsedTops = await page.evaluate<Record<string, number>>(pageTops);
+    for (const part of Object.keys(expandedTops)) {
+      assert.ok(Math.abs(collapsedTops[part] - expandedTops[part] + 32) < 2,
+        JSON.stringify({ part, expandedTops, collapsedTops }));
+    }
+    await properties.evaluate(element => element.classList.remove("is-collapsed"));
+    await page.waitForFunction(`Math.abs(${pageTops}.guide - ${expandedTops.guide}) < 2`);
     const pan = await page.evaluate(async () => {
       const { view, layout } = (window as any).fixture;
       const { scrollDOM, contentDOM } = view;
@@ -671,6 +694,26 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const { viewport, text } = fixture.layout();
       return (viewport.left - text.left) / fixture.zoom();
     })()`;
+    const assertTabKeepsPan = async () => {
+      const before: number = await page.evaluate(leftEdge);
+      const widths = await page.evaluate(async () => {
+        const leaf = document.querySelector<HTMLElement>(".workspace-leaf")!;
+        const extent = leaf.querySelector<HTMLElement>(".modern-draw-extent")!;
+        const shownWidth = extent.style.width;
+        leaf.hidden = true;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        const hiddenWidth = extent.style.width;
+        leaf.hidden = false;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { shownWidth, hiddenWidth };
+      });
+      assert.equal(widths.hiddenWidth, widths.shownWidth);
+      const after: number = await page.evaluate(leftEdge);
+      assert.ok(Math.abs(after - before) < 2, `Expected ${before} at the left edge after switching tabs, got ${after}`);
+    };
+    await page.evaluate("fixture.view.scrollDOM.scrollLeft += 109");
+    await assertTabKeepsPan();
+    await page.evaluate("fixture.view.scrollDOM.scrollLeft -= 109");
     const assertLeftZoom = async (zoom: number, expectedX: number) => {
       await page.waitForFunction(`Math.abs(fixture.view.scaleX - ${zoom}) < 0.005`);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
@@ -701,6 +744,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await touch("touchMove", points(35, 365));
     await touch("touchEnd", []);
     await assertLeftZoom(0.5, pannedRightX - 70);
+    await assertTabKeepsPan();
     await page.getByRole("button", { name: "Reset zoom", exact: true }).tap();
     await assertLeftZoom(1, pannedRightX - 70);
 

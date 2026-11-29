@@ -144,6 +144,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private readonly extent: HTMLDivElement;
       private readonly marginGuide: HTMLDivElement;
       private readonly resizeObserver: ResizeObserver;
+      private readonly observedHeaders = new Set<HTMLElement>();
       private readonly themeObserver: MutationObserver;
       private readonly unsubscribeController: () => void;
       private readonly unsubscribeNoteLayout: () => void;
@@ -650,7 +651,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         updatePalmRest(this.palmRest, settings);
         this.applyLayout();
         this.updateWorkspaceExtent();
-        this.applyPinnedHeader();
+        this.updateNoteHeader();
         this.view.requestMeasure();
         this.controls.update({
           tool,
@@ -727,10 +728,21 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.inkLayer.dataset.layout = this.noteLayout;
       }
 
-      private applyPinnedHeader(): void {
+      private updateNoteHeader(): void {
         const enabled = this.noteLayout === "center" && dependencies.controller.settings.pinHeaderDuringHorizontalScroll;
-        const offset = enabled ? this.view.scrollDOM.scrollLeft - this.workspaceLeft : 0;
-        for (const element of this.headerElements()) {
+        const elements = this.headerElements();
+        for (const element of this.observedHeaders) {
+          if (elements.includes(element)) continue;
+          this.resizeObserver.unobserve(element);
+          this.observedHeaders.delete(element);
+        }
+        // The header compensates for note zoom, so its translation uses screen pixels.
+        const offset = (this.view.scrollDOM.scrollLeft - this.workspaceLeft) * this.noteZoom;
+        for (const element of elements) {
+          if (!this.observedHeaders.has(element)) {
+            this.resizeObserver.observe(element, { box: "border-box" });
+            this.observedHeaders.add(element);
+          }
           element.classList.toggle("modern-draw-pinned-header", enabled);
           if (enabled) element.style.setProperty("translate", `${offset}px 0px`);
           else element.style.removeProperty("translate");
@@ -745,7 +757,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private headerElements(): HTMLElement[] {
-        return Array.from(this.view.dom.querySelectorAll<HTMLElement>(".inline-title, .metadata-container"));
+        return Array.from(this.view.scrollDOM.querySelectorAll<HTMLElement>(":scope > .cm-sizer > :is(.inline-title, .metadata-container)"));
       }
 
       private applyColor(color: string): void {
@@ -776,6 +788,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
 
       private updateNoteWidth(): void {
         const scroll = this.view.scrollDOM;
+        if (!scroll.clientWidth) return;
         const width = this.view.dom.clientWidth - (scroll.offsetWidth - scroll.clientWidth);
         if (width > 0) scroll.style.setProperty("--modern-draw-note-width", `${width}px`);
         const toolbar = this.controls.root;
@@ -2147,6 +2160,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private render(zoom?: { zoomAnchor?: NoteZoomAnchor }): void {
+        if (!this.view.scrollDOM.clientWidth) return;
         this.applyLayout();
         this.initializeHorizontalOrigins();
         this.updateWorkspaceExtent();
@@ -2156,7 +2170,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.floatingImages.refreshLayout();
         }
         this.regionSurface.refresh();
-        this.applyPinnedHeader();
+        this.updateNoteHeader();
         const hostRect = this.view.dom.getBoundingClientRect();
         const scrollRect = this.view.scrollDOM.getBoundingClientRect();
         const width = Math.max(1, this.view.scrollDOM.clientWidth * this.noteZoom);
@@ -2534,6 +2548,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private updateWorkspaceExtent(): void {
+        const scroll = this.view.scrollDOM;
+        const viewportWidth = scroll.clientWidth;
+        // Hidden tabs report zero geometry. Keep their scrollable width and pan until they become visible.
+        if (!viewportWidth) return;
         const origin = this.horizontalOriginWorld();
         // The sizer offset is already in the measured origin. Subtract it
         // before recomputing how much space the leftmost item needs.
@@ -2567,8 +2585,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
             extend(region.bounds.left + horizontal.delta, region.bounds.right + horizontal.delta);
           }
         }
-        const scroll = this.view.scrollDOM;
-        const sideRoom = this.noteLayout === "left" ? scroll.clientWidth : 0;
+        const sideRoom = this.noteLayout === "left" ? viewportWidth : 0;
         const naturalLeft = Math.ceil(Math.max(0, 8 - baseOrigin - leftEdge));
         const left = horizontal ? this.workspaceLeft : naturalLeft + sideRoom;
         const shift = left - this.workspaceLeft;
@@ -2579,7 +2596,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           scroll.style.setProperty("--modern-draw-left-overflow", `${left}px`);
         }
         this.workspaceOrigin = baseOrigin + left;
-        const minimumWidth = scroll.clientWidth + (sideRoom ? left + sideRoom : 0);
+        const minimumWidth = viewportWidth + (sideRoom ? left + sideRoom : 0);
         this.workspaceWidth = Math.ceil(Math.max(minimumWidth, horizontal?.originalWidth ?? 0,
           this.workspaceOrigin + rightEdge + 160));
         this.extent.style.width = `${this.workspaceWidth}px`;
