@@ -645,21 +645,20 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await page.waitForFunction("fixture.painted.has('left-margin')");
     const pageTops = `(() => ({
       ink: fixture.painted.get("left-margin"),
-      guide: fixture.view.dom.querySelector(".modern-draw-margin-guide").getBoundingClientRect().top,
       text: fixture.layout().text.top,
       image: fixture.view.contentDOM.querySelector(".image-embed img").getBoundingClientRect().top
     }))()`;
     const expandedTops = await page.evaluate<Record<string, number>>(pageTops);
     const properties = page.locator(".metadata-container");
     await properties.evaluate(element => element.classList.add("is-collapsed"));
-    await page.waitForFunction(`${pageTops}.guide < ${expandedTops.guide} - 30`);
+    await page.waitForFunction(`${pageTops}.ink < ${expandedTops.ink} - 30`);
     const collapsedTops = await page.evaluate<Record<string, number>>(pageTops);
     for (const part of Object.keys(expandedTops)) {
       assert.ok(Math.abs(collapsedTops[part] - expandedTops[part] + 32) < 2,
         JSON.stringify({ part, expandedTops, collapsedTops }));
     }
     await properties.evaluate(element => element.classList.remove("is-collapsed"));
-    await page.waitForFunction(`Math.abs(${pageTops}.guide - ${expandedTops.guide}) < 2`);
+    await page.waitForFunction(`Math.abs(${pageTops}.ink - ${expandedTops.ink}) < 2`);
     const pan = await page.evaluate(async () => {
       const { view, layout } = (window as any).fixture;
       const { scrollDOM, contentDOM } = view;
@@ -733,19 +732,26 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await page.evaluate("fixture.view.scrollDOM.scrollLeft += 109");
     await assertTabKeepsPan();
     await page.evaluate("fixture.view.scrollDOM.scrollLeft -= 109");
-    const assertLeftZoom = async (zoom: number, expectedX: number) => {
+    const guideX = () => marginGuide.evaluate(element => {
+      const scroller = (window as any).fixture.view.scrollDOM;
+      return element.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
+    });
+    const assertLeftZoom = async (zoom: number, expectedX: number, anchor: "edge" | "rule" = "edge") => {
       await page.waitForFunction(`Math.abs(fixture.view.scaleX - ${zoom}) < 0.005`);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      const actualX: number = await page.evaluate(leftEdge);
-      assert.ok(Math.abs(actualX - expectedX) < 2, `At ${zoom}x, expected left edge ${expectedX}, got ${actualX}`);
+      const actualX: number = anchor === "rule" ? await guideX() : await page.evaluate(leftEdge);
+      assert.ok(Math.abs(actualX - expectedX) < 2, `At ${zoom}x, expected ${anchor} at ${expectedX}, got ${actualX}`);
       const rule = await marginGuide.evaluate(element => {
         const { view } = (window as any).fixture;
         const rule = element.getBoundingClientRect();
-        return { width: rule.width, topGap: rule.top - view.contentDOM.getBoundingClientRect().top,
-          bottomGap: rule.bottom - element.parentElement!.getBoundingClientRect().bottom };
+        const layer = element.parentElement!.getBoundingClientRect();
+        const viewport = view.scrollDOM.getBoundingClientRect();
+        return { width: rule.width, topGap: rule.top - layer.top, bottomGap: rule.bottom - layer.bottom,
+          visibleTopGap: Math.max(0, rule.top - viewport.top) };
       });
       assert.ok(Math.abs(rule.width - 1) < 0.08, JSON.stringify({ zoom, rule }));
       assert.ok(Math.abs(rule.topGap) < 0.25 && Math.abs(rule.bottomGap) < 0.25, JSON.stringify({ zoom, rule }));
+      assert.ok(rule.visibleTopGap < 0.25, JSON.stringify({ zoom, rule }));
     };
     const homeX: number = await page.evaluate(leftEdge);
     await page.getByRole("button", { name: "Zoom out", exact: true }).tap();
@@ -754,11 +760,18 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await assertLeftZoom(1, homeX);
 
     await page.evaluate("fixture.view.scrollDOM.scrollLeft -= 110");
-    const pannedLeftX: number = await page.evaluate(leftEdge);
+    const pannedLeftRuleX = await guideX();
+    assert.ok(pannedLeftRuleX > 1);
     await page.locator(".cm-scroller").dispatchEvent("wheel", { ctrlKey: true, deltaY: 80, clientX: 600, clientY: 300 });
-    await assertLeftZoom(0.9, pannedLeftX);
+    await assertLeftZoom(0.9, pannedLeftRuleX, "rule");
     await page.getByRole("button", { name: "Reset zoom", exact: true }).tap();
-    await assertLeftZoom(1, pannedLeftX);
+    await assertLeftZoom(1, pannedLeftRuleX, "rule");
+    await touch("touchStart", points(35));
+    await touch("touchMove", points(70));
+    await assertLeftZoom(2, pannedLeftRuleX, "rule");
+    await touch("touchMove", points(35));
+    await touch("touchEnd", []);
+    await assertLeftZoom(1, pannedLeftRuleX, "rule");
 
     await page.evaluate(`(() => {
       const { scrollDOM } = fixture.view;
@@ -1057,8 +1070,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         await settle();
         const box = rule.getBoundingClientRect();
         const layer = rule.parentElement.getBoundingClientRect();
-        const page = view.contentDOM.getBoundingClientRect();
-        samples.push({ zoom, width: box.width, top: box.top - page.top, bottom: box.bottom - layer.bottom,
+        samples.push({ zoom, width: box.width, top: box.top - layer.top, bottom: box.bottom - layer.bottom,
           left: box.left - layer.left - (surface.workspaceSideRoom * zoom - 2),
           visible: box.left > scroller.getBoundingClientRect().left && box.right < scroller.getBoundingClientRect().right });
       }

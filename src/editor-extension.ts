@@ -105,6 +105,7 @@ interface NoteZoomAnchor {
   viewportY: number;
   contentX: number;
   contentY: number;
+  atMarginGuide: boolean;
 }
 
 interface ImportedBlankSpace {
@@ -840,13 +841,17 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private captureZoomAnchor(clientX?: number, clientY?: number): NoteZoomAnchor {
         const viewport = this.view.scrollDOM.getBoundingClientRect();
         const content = this.view.contentDOM.getBoundingClientRect();
+        const guideX = this.noteLayout === "left" && !this.marginGuide.hidden
+          ? this.marginGuide.getBoundingClientRect().left : undefined;
         const x = this.noteLayout === "left" ? viewport.left : clientX ?? viewport.left + viewport.width / 2;
         const y = clientY ?? viewport.top + viewport.height / 2;
+        const atMarginGuide = guideX !== undefined && guideX >= viewport.left && guideX < viewport.right;
         return {
-          viewportX: x - viewport.left,
+          viewportX: (atMarginGuide ? guideX : x) - viewport.left,
           viewportY: y - viewport.top,
           contentX: (x - content.left) / this.noteZoom,
-          contentY: (y - content.top) / this.noteZoom
+          contentY: (y - content.top) / this.noteZoom,
+          atMarginGuide
         };
       }
 
@@ -859,7 +864,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         // the nearest reachable pixel so repeated zoom steps don't bias the anchor.
         const scrollOffset = (position: number) =>
           zoom < 1 ? Math.ceil(Math.round(position * zoom) / zoom - 1e-7) : Math.round(position);
-        scroll.scrollLeft = scrollOffset(scroll.scrollLeft + (content.left - viewport.left - anchor.viewportX) / zoom + anchor.contentX);
+        const anchorX = anchor.atMarginGuide
+          ? this.inkLayer.getBoundingClientRect().left + this.marginGuideLeft()
+          : content.left + anchor.contentX * zoom;
+        scroll.scrollLeft = scrollOffset(scroll.scrollLeft + (anchorX - viewport.left - anchor.viewportX) / zoom);
         scroll.scrollTop = scrollOffset(scroll.scrollTop + (content.top - viewport.top - anchor.viewportY) / zoom + anchor.contentY);
       }
 
@@ -2345,12 +2353,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private positionMarginGuide(): void {
         this.marginGuide.hidden = this.noteLayout === "center";
         if (this.marginGuide.hidden) return;
-        const layer = this.inkLayer.getBoundingClientRect();
-        const page = this.view.contentDOM.getBoundingClientRect();
-        // The guide counteracts layout zoom for a constant width. Measure its
-        // start in screen pixels relative to the layer, independent of rounded scroll offsets.
-        this.marginGuide.style.left = `${Math.max(0, this.workspaceSideRoom * this.noteZoom - 2)}px`;
-        this.marginGuide.style.top = `${page.top - layer.top}px`;
+        // The guide counteracts layout zoom. Its vertical extent is the whole scroll layer.
+        this.marginGuide.style.left = `${this.marginGuideLeft()}px`;
+      }
+
+      private marginGuideLeft(): number {
+        return Math.max(0, this.workspaceSideRoom * this.noteZoom - 2);
       }
 
       textSelectionEdit(transaction: Transaction): TextInkEdit | undefined {
