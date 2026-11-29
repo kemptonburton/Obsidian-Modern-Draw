@@ -136,6 +136,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
     class InkEditorSurface {
       private readonly canvas: HTMLCanvasElement;
       private readonly inkSvg: SVGSVGElement;
+      private iosInkViewport?: HTMLDivElement;
       private readonly inkLayer: HTMLDivElement;
       private readonly strokePaths = new WeakMap<InkStroke, { smoothing: number; path: InkPath }>();
       private readonly strokeElements = new Map<string, SVGGElement>();
@@ -411,7 +412,14 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         view.dom.addEventListener("wheel", this.onWheel, { capture: true, passive: false });
         view.scrollDOM.addEventListener("scroll", this.onNoteScroll, { passive: true });
 
-        this.resizeObserver = new ResizeObserver(() => {
+        this.resizeObserver = new ResizeObserver((entries) => {
+          if (Platform.isIosApp) {
+            for (const { target } of entries) {
+              if (target instanceof HTMLElement && this.observedHeaders.has(target)) {
+                target.style.setProperty("--modern-draw-header-height", `${target.offsetHeight}px`);
+              }
+            }
+          }
           this.updateNoteWidth();
           this.floatingImages.refresh();
           this.requestRender();
@@ -422,6 +430,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.updateNoteWidth();
         this.themeObserver = new MutationObserver(() => {
           this.measureNoteChrome();
+          if (Platform.isIosApp) for (const header of this.observedHeaders) this.measureIosHeader(header);
           this.updateNoteWidth();
           this.requestRender();
         });
@@ -530,9 +539,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (this.pinchFrame !== null) cancelAnimationFrame(this.pinchFrame);
         this.extent.remove();
         this.view.scrollDOM.classList.remove("modern-draw-left-overflow", "modern-draw-zoomed",
-          "modern-draw-pinching", "modern-draw-ios-pinching");
+          "modern-draw-pinching", "modern-draw-ios-pinching", "modern-draw-ios-transform");
         this.view.scrollDOM.style.removeProperty("--modern-draw-left-overflow");
         this.inkLayer.remove();
+        this.iosInkViewport?.remove();
         this.palmRest.remove();
         this.controls.destroy();
         this.regionSurface.destroy();
@@ -805,6 +815,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         for (const element of elements) {
           if (!this.observedHeaders.has(element)) {
             element.classList.add("modern-draw-note-header");
+            if (Platform.isIosApp) this.measureIosHeader(element);
             this.resizeObserver.observe(element, { box: "border-box" });
             this.observedHeaders.add(element);
           }
@@ -813,7 +824,8 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
             const bounds = element.getBoundingClientRect();
             const prior = parseFloat(element.style.translate) || 0;
             const left = viewport.left + Math.max(0, (viewport.width - bounds.width) / 2);
-            element.style.translate = `${prior + left - bounds.left}px 0px`;
+            const scale = Platform.isIosApp ? this.noteZoom : 1;
+            element.style.translate = `${prior + (left - bounds.left) / scale}px 0px`;
           } else element.style.removeProperty("translate");
         }
       }
@@ -821,6 +833,20 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private clearNoteHeader(element: HTMLElement): void {
         element.classList.remove("modern-draw-pinned-header", "modern-draw-note-header");
         element.style.removeProperty("translate");
+        for (const key of ["height", "margin-start", "margin-end", "margin-left", "margin-right"]) {
+          element.style.removeProperty(`--modern-draw-header-${key}`);
+        }
+      }
+
+      private measureIosHeader(element: HTMLElement): void {
+        element.classList.remove("modern-draw-note-header");
+        const margins = getComputedStyle(element);
+        element.style.setProperty("--modern-draw-header-height", `${element.offsetHeight}px`);
+        element.style.setProperty("--modern-draw-header-margin-start", margins.marginBlockStart);
+        element.style.setProperty("--modern-draw-header-margin-end", margins.marginBlockEnd);
+        element.style.setProperty("--modern-draw-header-margin-left", margins.marginInlineStart);
+        element.style.setProperty("--modern-draw-header-margin-right", margins.marginInlineEnd);
+        element.classList.add("modern-draw-note-header");
       }
 
       private headerElements(): HTMLElement[] {
@@ -946,6 +972,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.cancelRender();
         this.cancelHeaderRestore();
         const scroll = this.view.scrollDOM;
+        scroll.classList.toggle("modern-draw-ios-transform", Platform.isIosApp);
         if (zoom === 1) {
           scroll.classList.remove("modern-draw-zoomed");
           scroll.style.removeProperty("--modern-draw-note-zoom");
@@ -979,8 +1006,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           anchor: this.captureZoomAnchor(clientY - deltaY)
         };
         pinch.zoom = clampNoteZoom(pinch.zoom * scale);
-        pinch.anchor.viewportX += deltaX;
-        pinch.anchor.viewportY += deltaY;
+        // On iOS, use the same page anchor for the whole magnification.
+        // Two fingers moving together can still pan at a stationary span.
+        if (!Platform.isIosApp || Math.abs(Math.log(scale)) < 0.003) {
+          pinch.anchor.viewportX += deltaX;
+          pinch.anchor.viewportY += deltaY;
+        }
         if (this.pinchFrame === null) this.pinchFrame = requestAnimationFrame(() => {
           this.pinchFrame = null;
           if (pinch.zoom === this.noteZoom) {
@@ -2319,7 +2350,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private onNoteScroll(): void {
         // iOS scrolling and CodeMirror's scroll observer can report a different
         // position after the pinch frame has already applied its anchor.
-        if (!this.pendingZoom) this.pinchScrollRestore?.();
+        if (!this.pendingZoom) {
+          this.pinchScrollRestore?.();
+          if (this.iosInkViewport) this.positionIosInk(this.canvas.getBoundingClientRect(), this.view.scrollDOM.getBoundingClientRect());
+        }
         this.requestRender();
       }
 
@@ -2391,10 +2425,28 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const rect = this.canvas.getBoundingClientRect();
         const screenWidth = Math.max(0.01, rect.width);
         const screenHeight = Math.max(0.01, rect.height);
-        this.inkSvg.style.left = this.canvas.style.left;
-        this.inkSvg.style.top = this.canvas.style.top;
-        this.inkSvg.style.width = this.canvas.style.width;
-        this.inkSvg.style.height = this.canvas.style.height;
+        if (Platform.isIosApp) {
+          if (!this.iosInkViewport) {
+            const layer = this.view.dom.ownerDocument.createElement("div");
+            layer.className = "modern-draw-ios-ink-viewport";
+            layer.setAttribute("aria-hidden", "true");
+            this.view.dom.appendChild(layer).appendChild(this.inkSvg);
+            this.iosInkViewport = layer;
+          }
+          const host = this.view.dom.getBoundingClientRect();
+          this.iosInkViewport.style.left = `${viewport.left - host.left + scrollDOM.clientLeft * this.noteZoom}px`;
+          this.iosInkViewport.style.top = `${viewport.top - host.top + scrollDOM.clientTop * this.noteZoom}px`;
+          this.iosInkViewport.style.width = `${clientWidth * this.noteZoom}px`;
+          this.iosInkViewport.style.height = `${clientHeight * this.noteZoom}px`;
+          this.positionIosInk(rect, viewport);
+          this.inkSvg.style.width = `${screenWidth}px`;
+          this.inkSvg.style.height = `${screenHeight}px`;
+        } else {
+          this.inkSvg.style.left = this.canvas.style.left;
+          this.inkSvg.style.top = this.canvas.style.top;
+          this.inkSvg.style.width = this.canvas.style.width;
+          this.inkSvg.style.height = this.canvas.style.height;
+        }
         setSvgAttribute(this.inkSvg, "viewBox", `0 0 ${screenWidth} ${screenHeight}`);
         const ratio = Math.min(window.devicePixelRatio || 1, 4096 / Math.max(screenWidth, screenHeight),
           Math.sqrt(12_000_000 / (screenWidth * screenHeight)));
@@ -2411,6 +2463,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.context.setTransform(pixelScaleX, 0, 0, pixelScaleY, -x * pixelScaleX, -y * pixelScaleY);
         this.context.clearRect(x, y, screenWidth, screenHeight);
         return { left: x, top: y, right: x + screenWidth, bottom: y + screenHeight };
+      }
+
+      private positionIosInk(buffer: DOMRect, viewport: DOMRect): void {
+        const { clientLeft, clientTop } = this.view.scrollDOM;
+        this.inkSvg.style.left = `${buffer.left - viewport.left - clientLeft * this.noteZoom}px`;
+        this.inkSvg.style.top = `${buffer.top - viewport.top - clientTop * this.noteZoom}px`;
       }
 
       private render(zoom?: { zoomAnchor?: NoteZoomAnchor; iosPinch?: boolean }): void {

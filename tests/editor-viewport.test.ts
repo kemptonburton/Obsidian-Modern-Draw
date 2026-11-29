@@ -1075,21 +1075,24 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       return { zoom: scroll.zoom, scrollTransform: scroll.transform, inkTransform: ink.transform };
     }), { zoom: "2.5", scrollTransform: "none", inkTransform: "none" });
     await page.waitForSelector('[data-stroke-id="resolution"] path[stroke="#ff00ff"]', { state: "attached" });
-    const raster = await page.screenshot({ clip, scale: "device" });
-    const edge = await page.evaluate(async (encoded) => {
-      const image = new Image();
-      image.src = "data:image/png;base64," + encoded;
-      await image.decode();
-      const canvas = document.createElement("canvas");
-      canvas.width = image.naturalWidth;
-      canvas.height = image.naturalHeight;
-      const context = canvas.getContext("2d")!;
-      context.drawImage(image, 0, 0);
-      const pixels = context.getImageData(Math.floor(canvas.width / 2), 0, 1, canvas.height).data;
-      const greens = Array.from({ length: canvas.height }, (_, index) => pixels[index * 4 + 1]);
-      return { height: canvas.height, pureInk: greens.filter(value => value < 10).length,
-        blended: greens.filter(value => value >= 10 && value < 245).length };
-    }, raster.toString("base64"));
+    const readInkEdge = async (area: typeof clip) => {
+      const raster = await page.screenshot({ clip: area, scale: "device" });
+      return page.evaluate(async (encoded) => {
+        const image = new Image();
+        image.src = "data:image/png;base64," + encoded;
+        await image.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = image.naturalWidth;
+        canvas.height = image.naturalHeight;
+        const context = canvas.getContext("2d")!;
+        context.drawImage(image, 0, 0);
+        const pixels = context.getImageData(Math.floor(canvas.width / 2), 0, 1, canvas.height).data;
+        const greens = Array.from({ length: canvas.height }, (_, index) => pixels[index * 4 + 1]);
+        return { height: canvas.height, pureInk: greens.filter(value => value < 10).length,
+          blended: greens.filter(value => value >= 10 && value < 245).length };
+      }, raster.toString("base64"));
+    };
+    const edge = await readInkEdge(clip);
     assert.equal(edge.height, 72);
     assert.ok(edge.pureInk >= 28 && edge.pureInk <= 31, JSON.stringify(edge));
     assert.ok(edge.blended <= 2, JSON.stringify(edge));
@@ -1234,13 +1237,29 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const guide = view.dom.querySelector(".modern-draw-margin-guide");
       const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       platform.isIosApp = true;
+      for (const header of surface.headerElements()) surface.measureIosHeader(header);
       scroller.scrollTop = 0;
       scroller.scrollLeft = surface.workspaceSideRoom - 100;
       await settle();
+      const line = view.state.doc.line(2);
+      const strokeOrigin = surface.horizontalOriginWorld();
+      const stroke = { id: "ios-viewport-quality", tool: "pen", stylus: true, pressureSensitive: false,
+        width: 4, color: "#ff00ff", opacity: 1, horizontalOrigin: strokeOrigin,
+        anchor: { pos: line.from, lineText: line.text },
+        points: [85, 122, 155].map(x => ({ x: strokeOrigin + x, y: 8.2, pressure: 0.5 })) };
+      ink.append(stroke);
+      await settle();
+      const measureGlyph = () => {
+        const glyph = view.coordsForChar(line.from);
+        return glyph && { width: glyph.right - glyph.left, height: glyph.bottom - glyph.top };
+      };
+      const glyphAt100 = measureGlyph();
       const bounds = scroller.getBoundingClientRect();
       const originX = guide.getBoundingClientRect().left;
-      const contacts = spread => [-1, 1].map((side, index) => ({
-        identifier: index + 90, clientX: bounds.left + 290 + side * spread, clientY: bounds.top + 110, target: scroller
+      const titleTop = fixture.layout().title.top;
+      const contacts = (spread, offset = 0) => [-1, 1].map((side, index) => ({
+        identifier: index + 90, clientX: bounds.left + 290 + side * spread + offset,
+        clientY: bounds.top + 110 + offset / 2, target: scroller
       }));
       const touch = (type, changedTouches, touches = changedTouches) => {
         const event = new Event(type, { bubbles: true, cancelable: true });
@@ -1257,17 +1276,21 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         scroller.scrollTop += 70;
         const interfered = scroller.scrollLeft !== expected[0] && scroller.scrollTop !== expected[1];
         scroller.dispatchEvent(new Event("scroll"));
+        const style = getComputedStyle(scroller);
         frames.push({
-          zoom: surface.noteZoom, active: Boolean(surface.pinchZoom), overflow: getComputedStyle(scroller).overflowY,
+          zoom: surface.noteZoom, active: Boolean(surface.pinchZoom), overflow: style.overflowY,
+          layoutZoom: style.zoom, scale: new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform).d,
+          titleTop: fixture.layout().title.top,
           interfered, scroll: [scroller.scrollLeft, scroller.scrollTop], expected,
-          ruleX: guide.getBoundingClientRect().left, ruleY: guide.getBoundingClientRect().top
+          ruleX: guide.getBoundingClientRect().left, ruleY: guide.getBoundingClientRect().top, glyph: measureGlyph(),
+          inkOutsideScroller: Boolean(view.dom.querySelector(":scope > .modern-draw-ios-ink-viewport .modern-draw-note-ink"))
         });
         const frame = frames.at(-1);
         frame.firstLine = view.documentTop;
       };
       touch("touchstart", contacts(40));
       for (const spread of [56, 74, 100, 83, 49, 29, 40]) {
-        touch("touchmove", contacts(spread));
+        touch("touchmove", contacts(spread, (spread - 40) / 3));
         await settle();
       }
       const held = [scroller.scrollLeft, scroller.scrollTop];
@@ -1278,16 +1301,29 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       touch("touchend", contacts(40), []);
       await settle();
       surface.render = render;
-      platform.isIosApp = false;
-      return {frames, originX, held, afterHeldScroll, after: {zoom: surface.noteZoom, overflow: getComputedStyle(scroller).overflowY}};
-    })()`) as { originX: number; frames: {
+      const after = {zoom: surface.noteZoom, overflow: getComputedStyle(scroller).overflowY};
+      surface.setZoom(2.5);
+      await settle();
+      const viewport = scroller.getBoundingClientRect();
+      const middle = surface.toCanvasPoints(stroke)[1];
+      const iosClip = { x: Math.floor(viewport.left + middle.x - 4),
+        y: Math.floor(viewport.top + middle.y - 12), width: 8, height: 24 };
+      return { frames, originX, titleTop, glyphAt100, held, afterHeldScroll, iosClip, after };
+    })()`) as { originX: number; titleTop: number; frames: {
       zoom: number; active: boolean; overflow: string; interfered: boolean; scroll: number[]; expected: number[];
-      ruleX: number; ruleY: number; firstLine: number;
-    }[]; held: number[]; afterHeldScroll: number[]; after: { zoom: number; overflow: string } };
+      layoutZoom: string; scale: number; titleTop: number;
+      ruleX: number; ruleY: number; firstLine: number; glyph: { width: number; height: number }; inkOutsideScroller: boolean;
+    }[]; glyphAt100: { width: number; height: number }; held: number[]; afterHeldScroll: number[];
+      iosClip: typeof clip; after: { zoom: number; overflow: string } };
     assert.equal(iosPinch.frames.length, 8);
     for (const frame of iosPinch.frames) {
       assert.equal(frame.interfered, true, JSON.stringify(frame));
       assert.deepEqual(frame.scroll, frame.expected);
+      assert.equal(frame.inkOutsideScroller, true);
+      assert.equal(frame.layoutZoom, "1");
+      assert.ok(Math.abs(frame.scale - frame.zoom) < 0.005);
+      assert.ok(Math.abs(frame.titleTop - iosPinch.titleTop) < 2.5, JSON.stringify(frame));
+      assert.ok(Math.abs(frame.glyph.width / iosPinch.glyphAt100.width - frame.zoom) < 0.05, JSON.stringify(frame));
       if (frame.active) assert.equal(frame.overflow, "hidden");
       assert.ok(Math.abs(frame.ruleX - iosPinch.originX) < 3
         && Math.abs(frame.ruleY - frame.firstLine) < 0.25, JSON.stringify({ frame, origin: iosPinch.originX }));
@@ -1295,6 +1331,8 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.deepEqual(iosPinch.afterHeldScroll, iosPinch.held);
     assert.ok(Math.abs(iosPinch.after.zoom - 1) < 0.001);
     assert.notEqual(iosPinch.after.overflow, "hidden");
+    const iosEdge = await readInkEdge(iosPinch.iosClip);
+    assert.ok(iosEdge.pureInk >= 28 && iosEdge.pureInk <= 31 && iosEdge.blended <= 2, JSON.stringify(iosEdge));
   } finally {
     await browser.close();
   }
