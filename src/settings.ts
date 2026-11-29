@@ -35,12 +35,6 @@ export class ModernDrawSettingTab extends PluginSettingTab {
         .onChange((value) => this.plugin.updateSetting("stylusPressure", value)));
 
     new Setting(containerEl)
-      .setName("Zoom affects Pencil handwriting size")
-      .setDesc("Off uses 100% zoom when you start writing with a stylus in a note. You can still zoom to read the page.")
-      .addToggle((toggle) => toggle.setValue(this.plugin.settings.pencilZoomAffectsInk)
-        .onChange((value) => this.plugin.updateSetting("pencilZoomAffectsInk", value)));
-
-    new Setting(containerEl)
       .setName("Default location for new ink files")
       .setDesc("Existing drawings stay in the folder where they were saved.")
       .addDropdown((dropdown) => dropdown

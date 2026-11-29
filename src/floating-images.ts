@@ -278,7 +278,10 @@ export class FloatingImageManager {
         this.persistentEmbeds.set(placement.id, entry);
         this.persistentLayer.appendChild(host);
         void MarkdownRenderer.render(this.app, `![[${placement.source}]]`, host, ink.sourcePath, component)
-          .then(() => this.refresh()).catch((error: unknown) => console.error("Modern Draw could not render a floating image", error));
+          .then(() => {
+            this.refresh();
+            this.onLayoutChanged();
+          }).catch((error: unknown) => console.error("Modern Draw could not render a floating image", error));
       }
       if (!entry) continue;
       entry.host.hidden = visibleSources.has(placement.id);
@@ -302,7 +305,10 @@ export class FloatingImageManager {
       handle.setAttribute("aria-label", "Resize image");
       embed.appendChild(handle);
     }
-    embed.querySelector("img")?.addEventListener("load", () => this.refresh());
+    embed.querySelector("img")?.addEventListener("load", () => {
+      this.refresh();
+      this.onLayoutChanged();
+    });
     embed.addEventListener("pointerdown", (event) => this.beginDrag(event, embed), true);
     embed.addEventListener("click", (event) => {
       const suppressUntil = this.suppressZoomUntil.get(embed) ?? 0;

@@ -808,15 +808,15 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
 
       private setZoom(value: number, clientX?: number, clientY?: number): void {
         const zoom = clampNoteZoom(value);
-        if (zoom === this.noteZoom || (this.activeStroke?.stylus && !dependencies.controller.settings.pencilZoomAffectsInk)) return;
+        if (zoom === this.noteZoom) return;
         this.applyZoom(zoom, this.captureZoomAnchor(clientX, clientY));
         this.persistZoom();
       }
 
-      private captureZoomAnchor(clientX?: number, clientY?: number, keepPointX = false): NoteZoomAnchor {
+      private captureZoomAnchor(clientX?: number, clientY?: number): NoteZoomAnchor {
         const viewport = this.view.scrollDOM.getBoundingClientRect();
         const content = this.view.contentDOM.getBoundingClientRect();
-        const x = this.noteLayout === "left" && !keepPointX ? viewport.left : clientX ?? viewport.left + viewport.width / 2;
+        const x = this.noteLayout === "left" ? viewport.left : clientX ?? viewport.left + viewport.width / 2;
         const y = clientY ?? viewport.top + viewport.height / 2;
         return {
           viewportX: x - viewport.left,
@@ -1192,15 +1192,6 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           return;
         }
 
-        if (event.pointerType === "pen" && !dependencies.controller.settings.pencilZoomAffectsInk && this.noteZoom !== 1) {
-          const focus = this.captureZoomAnchor(event.clientX, event.clientY, true);
-          this.applyZoom(1);
-          // Resolve the resized viewport and restore the Pencil location before sampling any points.
-          this.view.elementAtHeight(0);
-          this.updateWorkspaceExtent();
-          this.positionZoomAnchor(focus);
-          this.persistZoom();
-        }
         const lineAnchor = this.anchorAt(event);
         const importedAnchor = this.importedBlankLine(lineAnchor.pos)?.anchor;
         const anchor = importedAnchor ? { ...importedAnchor, screenTop: this.anchorScreenTop(importedAnchor.pos) } : lineAnchor;
@@ -1936,13 +1927,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         let bottom = -Infinity;
         for (const stroke of strokes) {
           if (stroke.page || stroke.points.length === 0) continue;
-          let strokeBottom = this.strokeBottoms.get(stroke);
-          if (strokeBottom === undefined) {
-            strokeBottom = -Infinity;
-            for (const point of stroke.points) strokeBottom = Math.max(strokeBottom, point.y);
-            strokeBottom += stroke.width / 2;
-            this.strokeBottoms.set(stroke, strokeBottom);
-          }
+          const strokeBottom = this.strokeBottom(stroke);
           let anchorTop = anchorTops.get(stroke.anchor.pos);
           if (anchorTop === undefined) {
             const anchor = Math.max(0, Math.min(doc.length, stroke.anchor.pos));
@@ -1956,6 +1941,16 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const priorPadding = this.inkTail?.doc === doc ? this.inkTail.space?.padding ?? 0 : 0;
         const lastLineHeight = lastLineBlank ? lineHeight : Math.max(lineHeight, lastBlock.height / scale - priorPadding);
         return trailingInkSpace(bottom, lastLineHeight, lineHeight, lastLineBlank);
+      }
+
+      private strokeBottom(stroke: InkStroke, cacheable = true): number {
+        const cached = cacheable ? this.strokeBottoms.get(stroke) : undefined;
+        if (cached !== undefined) return cached;
+        let bottom = -Infinity;
+        for (const point of stroke.points) bottom = Math.max(bottom, point.y);
+        bottom += stroke.width / 2;
+        if (cacheable) this.strokeBottoms.set(stroke, bottom);
+        return bottom;
       }
 
       private requestVerticalSpaceRefresh(): void {
@@ -2173,18 +2168,34 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.renderFrame = null;
       }
 
-      private prepareInkBuffer(viewport: DOMRect): Rectangle {
+      private updateWorkspaceHeight(viewport: DOMRect, strokes: readonly InkStroke[], lineTops: Map<number, number>): number {
+        const { scrollDOM, contentDOM } = this.view;
+        const content = (contentDOM.closest(".cm-sizer") ?? contentDOM).getBoundingClientRect();
+        let bottom = content.bottom - viewport.top;
+        for (const page of this.importedPages.values()) bottom = Math.max(bottom, page.bottom - viewport.top);
+        for (const image of this.floatingImages.selectionItems(viewport)) bottom = Math.max(bottom, image.bounds.bottom);
+        const includeStroke = (stroke: InkStroke, cacheable: boolean) => {
+          const { y, scale } = this.strokeTransform(stroke, viewport, this.workspaceOrigin, lineTops);
+          bottom = Math.max(bottom, y + this.strokeBottom(stroke, cacheable) * scale);
+        };
+        for (const stroke of strokes) includeStroke(stroke, !this.selectionWorkingSet);
+        if (this.activeStroke) includeStroke(this.activeStroke, false);
+
+        // One viewport of drawing room follows the lowest content, without adding Markdown lines.
+        const height = Math.ceil(Math.max(0, scrollDOM.scrollTop + bottom / this.noteZoom) + scrollDOM.clientHeight);
+        this.extent.style.height = `${height}px`;
+        return height;
+      }
+
+      private prepareInkBuffer(viewport: DOMRect, layerHeight: number): Rectangle {
         const { scrollDOM, contentDOM } = this.view;
         const { clientWidth, clientHeight } = scrollDOM;
         const content = (contentDOM.closest(".cm-sizer") ?? contentDOM).getBoundingClientRect();
         let right = content.right;
-        let bottom = content.bottom;
         for (const page of this.importedPages.values()) {
           right = Math.max(right, page.right);
-          bottom = Math.max(bottom, page.bottom);
         }
         const layerWidth = Math.max(clientWidth, this.workspaceWidth, Math.round(scrollDOM.scrollLeft + (right - viewport.left) / this.noteZoom));
-        const layerHeight = Math.max(clientHeight, Math.round(scrollDOM.scrollTop + (bottom - viewport.top) / this.noteZoom));
         this.inkLayer.style.width = `${layerWidth}px`;
         this.inkLayer.style.height = `${layerHeight}px`;
         const { scrollLeft, scrollTop } = scrollDOM;
@@ -2226,30 +2237,33 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.applyLayout();
         this.initializeHorizontalOrigins();
         this.updateWorkspaceExtent();
-        if (zoom) {
-          // Restore the anchor after CodeMirror measures and the scrollable width has been updated.
-          if (zoom.zoomAnchor) this.positionZoomAnchor(zoom.zoomAnchor);
-          this.floatingImages.refreshLayout();
-        }
-        this.regionSurface.refresh();
-        this.updateNoteHeader();
-        const hostRect = this.view.dom.getBoundingClientRect();
+        if (zoom) this.floatingImages.refreshLayout();
         const scrollRect = this.view.scrollDOM.getBoundingClientRect();
-        const width = Math.max(1, this.view.scrollDOM.clientWidth * this.noteZoom);
-        const height = Math.max(1, this.view.scrollDOM.clientHeight * this.noteZoom);
-        this.palmRest.style.left = `${scrollRect.left - hostRect.left}px`;
-        this.palmRest.style.top = `${scrollRect.top - hostRect.top + height * (1 - dependencies.controller.settings.palmRestHeight / 100)}px`;
-        this.palmRest.style.width = `${width}px`;
-        this.palmRest.style.height = `${height * dependencies.controller.settings.palmRestHeight / 100}px`;
         this.measureImportedPages();
-        const buffer = this.prepareInkBuffer(scrollRect);
-        this.positionMarginGuide(scrollRect);
         const strokes = (this.doubleTap.tracking ? null : this.eraserWorkingSet)
           ?? this.selectionWorkingSet
           ?? this.spaceOriginalStrokes
           ?? this.document?.strokes
           ?? [];
         const lineTops = new Map<number, number>();
+        const layerHeight = this.updateWorkspaceHeight(scrollRect, strokes, lineTops);
+        if (zoom?.zoomAnchor) {
+          // Restore the anchor after CodeMirror measures and both scroll extents have been updated.
+          this.positionZoomAnchor(zoom.zoomAnchor);
+          this.measureImportedPages();
+          lineTops.clear();
+        }
+        this.regionSurface.refresh();
+        this.updateNoteHeader();
+        const hostRect = this.view.dom.getBoundingClientRect();
+        const width = Math.max(1, this.view.scrollDOM.clientWidth * this.noteZoom);
+        const height = Math.max(1, this.view.scrollDOM.clientHeight * this.noteZoom);
+        this.palmRest.style.left = `${scrollRect.left - hostRect.left}px`;
+        this.palmRest.style.top = `${scrollRect.top - hostRect.top + height * (1 - dependencies.controller.settings.palmRestHeight / 100)}px`;
+        this.palmRest.style.width = `${width}px`;
+        this.palmRest.style.height = `${height * dependencies.controller.settings.palmRestHeight / 100}px`;
+        const buffer = this.prepareInkBuffer(scrollRect, layerHeight);
+        this.positionMarginGuide(scrollRect);
         const selectedWithText = new Set(this.cursorSelectedInk(this.view.state.selection.ranges, scrollRect, lineTops)
           .map(({ stroke }) => stroke.id));
         const selectedRegions = new Set([

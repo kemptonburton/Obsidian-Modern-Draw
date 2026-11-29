@@ -26,7 +26,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       import {decodeInk, encodeInk} from "./src/ink-storage";
       import {DEFAULT_SETTINGS} from "./src/model";
 
-      const controller = new DrawingController({...DEFAULT_SETTINGS, pencilZoomAffectsInk: true, penOnly: true, writingHand: "left"});
+      const controller = new DrawingController({...DEFAULT_SETTINGS, penOnly: true, writingHand: "left"});
       const owner = Object.assign(new MarkdownView(), {file: {path: "Test.md", extension: "md"}});
       const notes = new Map();
       const saves = new Map();
@@ -124,7 +124,6 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       };
       window.fixture = {
         view, canvas, controller, ink, zoom, noteViews, painted, notes, sync,
-        defaultPencilZoomAffectsInk: DEFAULT_SETTINGS.pencilZoomAffectsInk,
         layout() {
           const bounds = (element) => {
             const {left, top, width, height} = element.getBoundingClientRect();
@@ -862,8 +861,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         await settle();
         samples.push({ zoom, offsets: offsets() });
       }
-      fixture.controller.updateSettings({ ...fixture.controller.settings, pencilZoomAffectsInk: false });
-      const fixedSize = [];
+      const writing = [];
       for (const [id, beforeZoom] of [[47, 0.32], [48, 1.6]]) {
         surface.setZoom(beforeZoom, x, y);
         await settle();
@@ -872,13 +870,34 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         const last = stroke.points.at(-1);
         const start = surface.toCanvasPoints(stroke)[0];
         const current = view.scrollDOM.getBoundingClientRect();
-        fixedSize.push({ id: stroke.id, zoom: fixture.zoom(), width: stroke.width, height: last.y - first.y,
+        writing.push({ id: stroke.id, zoom: fixture.zoom(), width: stroke.width, height: last.y - first.y,
           error: Math.hypot(start.x + current.left - x, start.y + current.top - y) });
       }
-      return { freshLine: fresh.anchor.pos, importLine: root.pos, positionError, baseline, samples, fixedSize };
+      surface.setZoom(0.5);
+      const endRoom = async (bottom) => {
+        for (let i = 0; i < 2; i++) {
+          await settle();
+          view.scrollDOM.scrollTop = view.scrollDOM.scrollHeight;
+        }
+        await settle();
+        const viewport = view.scrollDOM.getBoundingClientRect();
+        return { blank: viewport.bottom - bottom(), viewport: viewport.height };
+      };
+      ink.commitState([], []);
+      const textRoom = await endRoom(() => view.documentTop + view.lineBlockAt(doc.length).bottom);
+      ink.commitState([legacy], []);
+      const inkRoom = await endRoom(() => view.scrollDOM.getBoundingClientRect().top
+        + surface.toCanvasPoints(legacy).at(-1).y + legacy.width * fixture.zoom() / 2);
+      ink.commitState([legacy], [{ id: "import-image-fixture", source: "crop.png", anchor: root,
+        occurrence: 0, x: 250, y: 5200, width: 95 }]);
+      const imageRoom = await endRoom(() => view.dom.querySelector(".modern-draw-floating-image img:not([hidden] *)")
+        .getBoundingClientRect().bottom);
+      return { freshLine: fresh.anchor.pos, importLine: root.pos, positionError, baseline, samples, writing,
+        rooms: [textRoom, inkRoom, imageRoom], sameDocument: view.state.doc.toString() === source };
     })()`) as { freshLine: number; importLine: number; positionError: number; baseline: number[];
       samples: { zoom: number; offsets: number[] }[];
-      fixedSize: { id: string; zoom: number; width: number; height: number; error: number }[] };
+      writing: { id: string; zoom: number; width: number; height: number; error: number }[];
+      rooms: { blank: number; viewport: number }[]; sameDocument: boolean };
     assert.equal(importedNote.freshLine, importedNote.importLine);
     assert.ok(importedNote.positionError < 2, JSON.stringify(importedNote));
     assert.ok(Math.abs(importedNote.baseline[1] - 170 * 24) < 2, JSON.stringify(importedNote));
@@ -886,14 +905,18 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       assert.ok(sample.offsets.every((offset, index) => Math.abs(offset - importedNote.baseline[index]) < 2),
         JSON.stringify(importedNote));
     }
-    assert.equal(await page.evaluate("fixture.defaultPencilZoomAffectsInk"), false);
-    const [zoomedOut, zoomedIn] = importedNote.fixedSize;
+    const [zoomedOut, zoomedIn] = importedNote.writing;
     assert.notEqual(zoomedOut.id, zoomedIn.id);
     assert.equal(zoomedOut.width, zoomedIn.width);
-    for (const stroke of importedNote.fixedSize) {
-      assert.equal(stroke.zoom, 1);
-      assert.ok(Math.abs(stroke.height - 12) < 0.05 && stroke.error < 2, JSON.stringify(stroke));
+    assert.equal(zoomedOut.zoom, 0.32);
+    assert.equal(zoomedIn.zoom, 1.6);
+    for (const stroke of importedNote.writing) {
+      assert.ok(Math.abs(stroke.height * stroke.zoom - 12) < 0.05 && stroke.error < 2, JSON.stringify(stroke));
     }
+    for (const room of importedNote.rooms) {
+      assert.ok(room.blank >= room.viewport - 3, JSON.stringify(importedNote.rooms));
+    }
+    assert.equal(importedNote.sameDocument, true);
   } finally {
     await browser.close();
   }
