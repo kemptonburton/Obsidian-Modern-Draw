@@ -217,9 +217,10 @@ export default class ModernDrawPlugin extends Plugin {
   private async loadSettings(): Promise<void> {
     const loaded = (await this.loadData()) as (Partial<ModernDrawSettings> & {
       pinnedColors?: unknown; regionDisplay?: unknown; zoom?: unknown; canvasLayout?: unknown; pencilZoomAffectsInk?: unknown;
+      pinHeaderDuringHorizontalScroll?: unknown;
     }) | null;
     const { regionDisplay: legacyDisplay, zoom: _syncedZoom, canvasLayout: _defaultLayout,
-      pencilZoomAffectsInk: _pencilZoom, ...saved } = loaded ?? {};
+      pencilZoomAffectsInk: _pencilZoom, pinHeaderDuringHorizontalScroll: _pinnedHeader, ...saved } = loaded ?? {};
     const merged = { ...DEFAULT_SETTINGS, ...saved };
     const legacyColors = normalizeLegacyColors(loaded?.pinnedColors);
     const previousOverride = legacyDisplay === "icon" ? undefined : parseRegionDisplay(legacyDisplay);

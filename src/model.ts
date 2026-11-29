@@ -138,7 +138,6 @@ export interface ModernDrawSettings {
   regionOutlineColor: string;
   regionHighlightColor: string;
   strokeSmoothing: number;
-  pinHeaderDuringHorizontalScroll: boolean;
 }
 
 export const DEFAULT_SETTINGS: ModernDrawSettings = {
@@ -169,8 +168,7 @@ export const DEFAULT_SETTINGS: ModernDrawSettings = {
   pdfRegionDisplay: "border",
   regionOutlineColor: "#9a9a9a",
   regionHighlightColor: "#ffe04d",
-  strokeSmoothing: 0.72,
-  pinHeaderDuringHorizontalScroll: true
+  strokeSmoothing: 0.72
 };
 
 export function parseRegionDisplay(value: unknown): RegionDisplay | undefined {

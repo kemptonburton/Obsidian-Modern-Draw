@@ -31,6 +31,10 @@
   pointer-events: none;
 }
 
+.modern-draw-ios-ink-viewport > .modern-draw-note-ink {
+  will-change: translate;
+}
+
 .cm-scroller:has(> .modern-draw-ink-layer.modern-draw-pen-only) { --modern-draw-image-touch-action: pan-x pan-y; }
 .cm-scroller:has(> .modern-draw-ink-layer.modern-draw-pen-only) .modern-draw-floating-image .image-resize-corner { touch-action: none; }
 
@@ -214,13 +218,6 @@
   background: var(--text-normal, currentColor);
   opacity: 0.15;
   pointer-events: none;
-}
-
-.modern-draw-pinned-header {
-  position: relative;
-  z-index: 9;
-  background: var(--background-primary);
-  will-change: translate;
 }
 
 .modern-draw-toolbar {

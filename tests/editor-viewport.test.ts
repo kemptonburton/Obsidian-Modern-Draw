@@ -743,7 +743,6 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       await left.tap();
       await centered.waitFor();
       await marginGuide.waitFor({ state: "hidden" });
-      await page.locator(".inline-title.modern-draw-pinned-header").waitFor();
       await page.waitForFunction("Math.abs(fixture.view.scrollDOM.scrollLeft - fixture.view.scrollDOM.clientWidth) <= 1");
       assert.equal(await page.evaluate("fixture.view.scrollDOM.scrollTop"), before.y);
       assert.equal(await page.evaluate("fixture.zoom()"), before.zoom);
@@ -751,6 +750,26 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       await left.waitFor();
     }
     await page.waitForFunction((pageLeft) => (window as any).fixture.view.contentDOM.getBoundingClientRect().left === pageLeft, pan.pageLeft);
+    await left.tap();
+    await centered.waitFor();
+    await page.waitForFunction("Math.abs(fixture.view.scrollDOM.scrollLeft - fixture.view.scrollDOM.clientWidth) <= 1");
+    const centerPan = await page.evaluate(`(async () => {
+      const {view, layout} = fixture;
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const home = view.scrollDOM.scrollLeft;
+      const start = layout();
+      const positions = [];
+      for (const dx of [-110, 110]) {
+        view.scrollDOM.scrollLeft = home + dx;
+        await settle();
+        const panned = layout();
+        positions.push(["title", "properties", "text"].map(part => panned[part].left - start[part].left));
+      }
+      return positions;
+    })()`);
+    assert.deepEqual(centerPan, [[110, 110, 110], [-110, -110, -110]]);
+    await centered.tap();
+    await left.waitFor();
 
     const leftEdge = `(() => {
       const { viewport, text } = fixture.layout();
@@ -1333,6 +1352,50 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.notEqual(iosPinch.after.overflow, "hidden");
     const iosEdge = await readInkEdge(iosPinch.iosClip);
     assert.ok(iosEdge.pureInk >= 28 && iosEdge.pureInk <= 31 && iosEdge.blended <= 2, JSON.stringify(iosEdge));
+
+    const iosPan = await page.evaluate(`(async () => {
+      const {view, notes} = fixture;
+      const ink = notes.get("Synced Note.md");
+      const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+      const scroller = view.scrollDOM;
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const stroke = view.dom.querySelector('[data-stroke-id="ios-viewport-quality"]');
+      const text = view.contentDOM;
+      const position = element => {
+        const {left, top} = element.getBoundingClientRect();
+        return [left, top];
+      };
+      const difference = (a, b) => a.map((value, index) => value - b[index]);
+      // At 250%, keep all the small pans in the same 80-screen-pixel buffer step.
+      scroller.scrollLeft = Math.floor(scroller.scrollLeft / 32) * 32 + 8;
+      scroller.scrollTop = 8;
+      await settle();
+      const startText = position(text), startInk = position(stroke);
+      const buffer = () => [surface.canvas.style.left, surface.canvas.style.top, surface.inkSvg.getAttribute("viewBox")];
+      const initialBuffer = buffer();
+      const readCanvasRect = surface.canvas.getBoundingClientRect;
+      surface.canvas.getBoundingClientRect = () => { throw new Error("Scroll handler measured the ink buffer"); };
+      let immediate;
+      try {
+        scroller.scrollLeft += 13;
+        scroller.scrollTop += 17;
+        scroller.dispatchEvent(new Event("scroll"));
+        immediate = { text: difference(position(text), startText), ink: difference(position(stroke), startInk) };
+      } finally {
+        surface.canvas.getBoundingClientRect = readCanvasRect;
+      }
+      await settle();
+      return {
+        immediate, rendered: { text: difference(position(text), startText), ink: difference(position(stroke), startInk) },
+        initialBuffer, renderedBuffer: buffer()
+      };
+    })()`) as { immediate: { text: number[]; ink: number[] }; rendered: { text: number[]; ink: number[] };
+      initialBuffer: string[]; renderedBuffer: string[] };
+    assert.deepEqual(iosPan.renderedBuffer, iosPan.initialBuffer);
+    for (const sample of [iosPan.immediate, iosPan.rendered]) {
+      assert.ok(sample.text.every(delta => delta < -30), JSON.stringify(iosPan));
+      assert.ok(sample.ink.every((delta, index) => Math.abs(delta - sample.text[index]) < 1), JSON.stringify(iosPan));
+    }
   } finally {
     await browser.close();
   }

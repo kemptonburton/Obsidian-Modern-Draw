@@ -221,15 +221,6 @@ export class ModernDrawSettingTab extends PluginSettingTab {
         .onChange(async (value) => this.plugin.updateSetting("regionHighlightColor", value)));
 
     new Setting(containerEl)
-      .setName("Pin title and properties horizontally")
-      .setDesc("Keep the inline note title and Properties block visible while panning horizontally in Centered view.")
-      .addToggle((toggle) =>
-        toggle.setValue(this.plugin.settings.pinHeaderDuringHorizontalScroll).onChange(async (value) => {
-          await this.plugin.updateSetting("pinHeaderDuringHorizontalScroll", value);
-        })
-      );
-
-    new Setting(containerEl)
       .setName("Ink smoothing")
       .setDesc("Higher values produce cleaner curves; lower values follow raw pen input more closely.")
       .addSlider((slider) =>

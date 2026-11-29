@@ -137,6 +137,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private readonly canvas: HTMLCanvasElement;
       private readonly inkSvg: SVGSVGElement;
       private iosInkViewport?: HTMLDivElement;
+      private iosInkScrollOrigin?: { left: number; top: number };
       private readonly inkLayer: HTMLDivElement;
       private readonly strokePaths = new WeakMap<InkStroke, { smoothing: number; path: InkPath }>();
       private readonly strokeElements = new Map<string, SVGGElement>();
@@ -803,7 +804,6 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private updateNoteHeader(): void {
-        const enabled = this.noteLayout === "center" && dependencies.controller.settings.pinHeaderDuringHorizontalScroll;
         const elements = this.headerElements();
         for (const element of this.observedHeaders) {
           if (elements.includes(element)) continue;
@@ -811,7 +811,6 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.clearNoteHeader(element);
           this.observedHeaders.delete(element);
         }
-        const viewport = enabled ? this.view.scrollDOM.getBoundingClientRect() : undefined;
         for (const element of elements) {
           if (!this.observedHeaders.has(element)) {
             element.classList.add("modern-draw-note-header");
@@ -819,20 +818,11 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
             this.resizeObserver.observe(element, { box: "border-box" });
             this.observedHeaders.add(element);
           }
-          element.classList.toggle("modern-draw-pinned-header", enabled);
-          if (viewport) {
-            const bounds = element.getBoundingClientRect();
-            const prior = parseFloat(element.style.translate) || 0;
-            const left = viewport.left + Math.max(0, (viewport.width - bounds.width) / 2);
-            const scale = Platform.isIosApp ? this.noteZoom : 1;
-            element.style.translate = `${prior + (left - bounds.left) / scale}px 0px`;
-          } else element.style.removeProperty("translate");
         }
       }
 
       private clearNoteHeader(element: HTMLElement): void {
-        element.classList.remove("modern-draw-pinned-header", "modern-draw-note-header");
-        element.style.removeProperty("translate");
+        element.classList.remove("modern-draw-note-header");
         for (const key of ["height", "margin-start", "margin-end", "margin-left", "margin-right"]) {
           element.style.removeProperty(`--modern-draw-header-${key}`);
         }
@@ -2352,7 +2342,13 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         // position after the pinch frame has already applied its anchor.
         if (!this.pendingZoom) {
           this.pinchScrollRestore?.();
-          if (this.iosInkViewport) this.positionIosInk(this.canvas.getBoundingClientRect(), this.view.scrollDOM.getBoundingClientRect());
+          if (this.iosInkScrollOrigin) {
+            // Move the existing vector layer without measuring or relaying out the note.
+            const { scrollLeft, scrollTop } = this.view.scrollDOM;
+            const x = (this.iosInkScrollOrigin.left - scrollLeft) * this.noteZoom;
+            const y = (this.iosInkScrollOrigin.top - scrollTop) * this.noteZoom;
+            this.inkSvg.style.translate = `${x}px ${y}px`;
+          }
         }
         this.requestRender();
       }
@@ -2401,11 +2397,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const { scrollDOM, contentDOM } = this.view;
         const { clientWidth, clientHeight } = scrollDOM;
         const content = (contentDOM.closest(".cm-sizer") ?? contentDOM).getBoundingClientRect();
-        let right = content.right;
+        let contentRight = content.right;
         for (const page of this.importedPages.values()) {
-          right = Math.max(right, page.right);
+          contentRight = Math.max(contentRight, page.right);
         }
-        const layerWidth = Math.max(clientWidth, this.workspaceWidth, Math.round(scrollDOM.scrollLeft + (right - viewport.left) / this.noteZoom));
+        const layerWidth = Math.max(clientWidth, this.workspaceWidth,
+          Math.round(scrollDOM.scrollLeft + (contentRight - viewport.left) / this.noteZoom));
         this.inkLayer.style.width = `${layerWidth}px`;
         this.inkLayer.style.height = `${layerHeight}px`;
         const { scrollLeft, scrollTop } = scrollDOM;
@@ -2413,10 +2410,15 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         // Keep nearby ink painted in scroll coordinates so the compositor can
         // move it with the note even before the next main-thread render.
         const buffer = INK_SCROLL_BUFFER / this.noteZoom;
-        const left = Math.max(0, scrollLeft - buffer);
-        const top = Math.max(0, scrollTop - buffer);
-        const width = Math.max(1, Math.min(layerWidth - left, scrollLeft + clientWidth + buffer - left));
-        const height = Math.max(1, Math.min(layerHeight - top, scrollTop + clientHeight + buffer - top));
+        // Keep the iOS buffer at the same document position through small pans,
+        // so its stroke transforms and backing dimensions can be reused.
+        const step = buffer / 2;
+        const left = Math.max(0, Platform.isIosApp ? Math.floor(scrollLeft / step) * step - step : scrollLeft - buffer);
+        const top = Math.max(0, Platform.isIosApp ? Math.floor(scrollTop / step) * step - step : scrollTop - buffer);
+        const right = Platform.isIosApp ? left + clientWidth + 2 * buffer : scrollLeft + clientWidth + buffer;
+        const bottom = Platform.isIosApp ? top + clientHeight + 2 * buffer : scrollTop + clientHeight + buffer;
+        const width = Math.max(1, Math.min(layerWidth, right) - left);
+        const height = Math.max(1, Math.min(layerHeight, bottom) - top);
         this.canvas.style.left = `${left}px`;
         this.canvas.style.top = `${top}px`;
         this.canvas.style.width = `${width}px`;
@@ -2438,7 +2440,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.iosInkViewport.style.top = `${viewport.top - host.top + scrollDOM.clientTop * this.noteZoom}px`;
           this.iosInkViewport.style.width = `${clientWidth * this.noteZoom}px`;
           this.iosInkViewport.style.height = `${clientHeight * this.noteZoom}px`;
-          this.positionIosInk(rect, viewport);
+          this.iosInkScrollOrigin = { left: scrollLeft, top: scrollTop };
+          this.inkSvg.style.left = `${rect.left - viewport.left - scrollDOM.clientLeft * this.noteZoom}px`;
+          this.inkSvg.style.top = `${rect.top - viewport.top - scrollDOM.clientTop * this.noteZoom}px`;
+          this.inkSvg.style.translate = "0px 0px";
           this.inkSvg.style.width = `${screenWidth}px`;
           this.inkSvg.style.height = `${screenHeight}px`;
         } else {
@@ -2463,12 +2468,6 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.context.setTransform(pixelScaleX, 0, 0, pixelScaleY, -x * pixelScaleX, -y * pixelScaleY);
         this.context.clearRect(x, y, screenWidth, screenHeight);
         return { left: x, top: y, right: x + screenWidth, bottom: y + screenHeight };
-      }
-
-      private positionIosInk(buffer: DOMRect, viewport: DOMRect): void {
-        const { clientLeft, clientTop } = this.view.scrollDOM;
-        this.inkSvg.style.left = `${buffer.left - viewport.left - clientLeft * this.noteZoom}px`;
-        this.inkSvg.style.top = `${buffer.top - viewport.top - clientTop * this.noteZoom}px`;
       }
 
       private render(zoom?: { zoomAnchor?: NoteZoomAnchor; iosPinch?: boolean }): void {
