@@ -106,6 +106,7 @@ interface NoteZoomAnchor {
   contentX: number;
   contentY: number;
   scrollTop?: number;
+  header?: HTMLElement;
 }
 
 interface ImportedBlankSpace {
@@ -159,6 +160,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private marginGuideInset?: number;
       private readonly resizeObserver: ResizeObserver;
       private readonly observedHeaders = new Set<HTMLElement>();
+      private scrollbarWidth?: number;
       private readonly themeObserver: MutationObserver;
       private readonly unsubscribeController: () => void;
       private readonly unsubscribeNoteLayout: () => void;
@@ -231,6 +233,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private pinchFrame: number | null = null;
       private pinchZoom?: { zoom: number; anchor: NoteZoomAnchor };
       private pendingZoom?: { anchor?: NoteZoomAnchor };
+      private headerRestoreFrame: number | null = null;
       private surfaceUndoStack: SurfaceHistoryAction[] = [];
       private surfaceRedoStack: SurfaceHistoryAction[] = [];
 
@@ -413,8 +416,13 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         });
         this.resizeObserver.observe(view.dom);
         this.resizeObserver.observe(this.controls.root);
+        this.measureNoteChrome();
         this.updateNoteWidth();
-        this.themeObserver = new MutationObserver(() => this.requestRender());
+        this.themeObserver = new MutationObserver(() => {
+          this.measureNoteChrome();
+          this.updateNoteWidth();
+          this.requestRender();
+        });
         this.themeObserver.observe(view.dom.ownerDocument.body, { attributes: true, attributeFilter: ["class"] });
         this.unsubscribeController = dependencies.controller.subscribe((change) => {
           this.applyControllerChange(change);
@@ -501,6 +509,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.doubleTap.reset();
         this.destroyed = true;
         this.cancelRender();
+        this.cancelHeaderRestore();
         if (this.spaceDecorationFrame !== null) cancelAnimationFrame(this.spaceDecorationFrame);
         this.unsubscribeDocument?.();
         this.unsubscribeController();
@@ -530,6 +539,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.view.scrollDOM.style.removeProperty("--modern-draw-note-zoom");
         this.view.scrollDOM.style.removeProperty("--modern-draw-viewport-top");
         this.view.scrollDOM.style.removeProperty("--modern-draw-note-width");
+        this.view.scrollDOM.style.removeProperty("--modern-draw-note-padding-top");
+        this.view.scrollDOM.style.removeProperty("--modern-draw-note-border-top");
+        this.view.scrollDOM.removeAttribute("data-modern-draw-scrollbar");
+        for (const name of ["width", "height", "top", "right", "bottom", "left"]) {
+          this.view.scrollDOM.style.removeProperty(`--modern-draw-scrollbar-${name}`);
+        }
       }
 
       private async bindDocument(): Promise<void> {
@@ -837,10 +852,40 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         }
       }
 
+      private measureNoteChrome(): void {
+        const scroll = this.view.scrollDOM;
+        // Read the theme's dimensions before applying the note's zoom compensation.
+        scroll.classList.add("modern-draw-measuring-chrome");
+        const style = getComputedStyle(scroll);
+        const padding = style.paddingTop;
+        const border = style.borderTopWidth;
+        const track = getComputedStyle(scroll, "::-webkit-scrollbar");
+        const width = track.width;
+        const height = track.height;
+        const thumb = getComputedStyle(scroll, "::-webkit-scrollbar-thumb");
+        const borders = [thumb.borderTopWidth, thumb.borderRightWidth, thumb.borderBottomWidth, thumb.borderLeftWidth];
+        scroll.classList.remove("modern-draw-measuring-chrome");
+
+        scroll.style.setProperty("--modern-draw-note-padding-top", padding);
+        scroll.style.setProperty("--modern-draw-note-border-top", border);
+        const hasStyledTrack = width.endsWith("px") && height.endsWith("px");
+        scroll.toggleAttribute("data-modern-draw-scrollbar", hasStyledTrack);
+        this.scrollbarWidth = hasStyledTrack ? parseFloat(width) : undefined;
+        if (!hasStyledTrack) return;
+        scroll.style.setProperty("--modern-draw-scrollbar-width", width);
+        scroll.style.setProperty("--modern-draw-scrollbar-height", height);
+        ["top", "right", "bottom", "left"].forEach((side, index) => {
+          scroll.style.setProperty(`--modern-draw-scrollbar-${side}`, borders[index] || "0px");
+        });
+      }
+
       private updateNoteWidth(): void {
         const scroll = this.view.scrollDOM;
         if (!scroll.clientWidth) return;
-        const width = this.view.dom.clientWidth - (scroll.offsetWidth - scroll.clientWidth);
+        const measured = (scroll.offsetWidth - scroll.clientWidth) * this.noteZoom;
+        const gutter = this.scrollbarWidth !== undefined && Math.abs(measured - this.scrollbarWidth) < this.noteZoom
+          ? this.scrollbarWidth : measured;
+        const width = this.view.dom.clientWidth - gutter;
         if (width > 0) scroll.style.setProperty("--modern-draw-note-width", `${width}px`);
         const toolbar = this.controls.root;
         scroll.style.setProperty("--modern-draw-viewport-top", `${toolbar.offsetTop + toolbar.offsetHeight}px`);
@@ -857,18 +902,19 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private captureZoomAnchor(clientY?: number): NoteZoomAnchor {
         const viewport = this.view.scrollDOM.getBoundingClientRect();
         const content = this.view.contentDOM.getBoundingClientRect();
-        const guideX = this.noteLayout === "left" && !this.marginGuide.hidden
-          ? this.marginGuide.getBoundingClientRect().left : undefined;
-        const x = this.noteLayout === "left"
-          ? guideX !== undefined && guideX >= viewport.left && guideX < viewport.right ? guideX : viewport.left
-          : content.left;
-        const y = clientY ?? viewport.top;
+        const x = this.noteLayout === "left" && content.left < viewport.left ? viewport.left : content.left;
+        const header = this.headerElements().find(element => {
+          const bounds = element.getBoundingClientRect();
+          return bounds.height > 0 && bounds.bottom > viewport.top && bounds.top < viewport.bottom;
+        });
+        const y = header?.getBoundingClientRect().top ?? clientY ?? viewport.top;
         return {
           viewportX: x - viewport.left,
           viewportY: y - viewport.top,
           contentX: (x - content.left) / this.noteZoom,
           contentY: (y - content.top) / this.noteZoom,
-          scrollTop: clientY === undefined ? this.view.scrollDOM.scrollTop : undefined
+          scrollTop: header === undefined && clientY === undefined ? this.view.scrollDOM.scrollTop : undefined,
+          header
         };
       }
 
@@ -883,14 +929,16 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           zoom < 1 ? Math.ceil(Math.round(position * zoom) / zoom - 1e-7) : Math.round(position);
         const anchorX = content.left + anchor.contentX * zoom;
         scroll.scrollLeft = scrollOffset(scroll.scrollLeft + (anchorX - viewport.left - anchor.viewportX) / zoom);
-        scroll.scrollTop = scrollOffset(anchor.scrollTop
-          ?? scroll.scrollTop + (content.top - viewport.top - anchor.viewportY) / zoom + anchor.contentY);
+        const anchorY = anchor.header?.isConnected ? anchor.header.getBoundingClientRect().top
+          : content.top + anchor.contentY * zoom;
+        scroll.scrollTop = scrollOffset(anchor.scrollTop ?? scroll.scrollTop + (anchorY - viewport.top - anchor.viewportY) / zoom);
       }
 
       private applyZoom(zoom: number, anchor?: NoteZoomAnchor): void {
         this.noteZoom = zoom;
         const pending = this.pendingZoom = { anchor };
         this.cancelRender();
+        this.cancelHeaderRestore();
         const scroll = this.view.scrollDOM;
         if (zoom === 1) {
           scroll.classList.remove("modern-draw-zoomed");
@@ -958,6 +1006,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private onWheel(event: WheelEvent): void {
         const scroll = this.view.scrollDOM;
         if (!(event.target instanceof Node) || !scroll.contains(event.target)) return;
+        this.cancelHeaderRestore();
         if (event.ctrlKey || event.metaKey) {
           event.preventDefault();
           event.stopImmediatePropagation();
@@ -1076,6 +1125,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       }
 
       private onHostPointerDownCapture(event: PointerEvent): void {
+        this.cancelHeaderRestore();
         if (this.isPointerControl(event.target)) {
           const button = (event.target as Element | null)?.closest<HTMLElement>(".modern-draw-button[data-tool]");
           if (button && button.dataset.tool !== "select") this.blurNoteTypingFocus();
@@ -2250,6 +2300,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.renderFrame = null;
       }
 
+      private cancelHeaderRestore(): void {
+        if (this.headerRestoreFrame === null) return;
+        cancelAnimationFrame(this.headerRestoreFrame);
+        this.headerRestoreFrame = null;
+      }
+
       private updateWorkspaceHeight(viewport: DOMRect, strokes: readonly InkStroke[], lineTops: Map<number, number>): number {
         const { scrollDOM, contentDOM } = this.view;
         const content = (contentDOM.closest(".cm-sizer") ?? contentDOM).getBoundingClientRect();
@@ -2337,6 +2393,17 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (zoom?.zoomAnchor) {
           // Restore the anchor after CodeMirror measures and both scroll extents have been updated.
           this.positionZoomAnchor(zoom.zoomAnchor);
+          if (zoom.zoomAnchor.header) {
+            const scroll = this.view.scrollDOM;
+            const top = scroll.scrollTop;
+            // CodeMirror may adjust scrollTop when the zoom's scroll event reaches its viewport observer.
+            this.headerRestoreFrame = requestAnimationFrame(() => {
+              this.headerRestoreFrame = null;
+              if (scroll.scrollTop === top) return;
+              scroll.scrollTop = top;
+              this.requestRender();
+            });
+          }
           this.measureImportedPages();
           lineTops.clear();
         }
@@ -2399,9 +2466,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const layer = this.inkLayer.getBoundingClientRect();
         const page = this.view.contentDOM.getBoundingClientRect();
         const pageLeft = (page.left - layer.left) / this.noteZoom;
-        // Seed the gutter at the home edge, then keep it fixed in note coordinates.
+        // Keep the rule the same screen distance from the title and first line.
         this.marginGuideInset ??= pageLeft - this.workspaceSideRoom + 2;
-        this.marginGuide.style.left = `${pageLeft - this.marginGuideInset}px`;
+        this.marginGuide.style.left = `${pageLeft - this.marginGuideInset / this.noteZoom}px`;
         this.marginGuide.style.top = `${(this.view.documentTop - layer.top) / this.noteZoom}px`;
       }
 

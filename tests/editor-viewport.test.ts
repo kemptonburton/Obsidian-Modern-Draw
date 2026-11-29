@@ -770,11 +770,12 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const scroller = (window as any).fixture.view.scrollDOM;
       return element.getBoundingClientRect().left - scroller.getBoundingClientRect().left;
     });
-    const assertLeftZoom = async (zoom: number, expectedX: number, anchor: "edge" | "rule" = "edge") => {
+    const assertLeftZoom = async (zoom: number, expectedX: number, anchor: "edge" | "rule" | "text" = "edge") => {
       await page.waitForFunction(`Math.abs(fixture.view.scaleX - ${zoom}) < 0.005`);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      const actualX: number = anchor === "rule" ? await guideX() : await page.evaluate(leftEdge);
-      assert.ok(Math.abs(actualX - expectedX) < 2, `At ${zoom}x, expected ${anchor} at ${expectedX}, got ${actualX}`);
+      const actualX: number = anchor === "rule" ? await guideX()
+        : await page.evaluate(anchor === "text" ? "fixture.layout().text.left" : leftEdge);
+      assert.ok(Math.abs(actualX - expectedX) <= 2, `At ${zoom}x, expected ${anchor} at ${expectedX}, got ${actualX}`);
       const rule = await marginGuide.evaluate(element => {
         const { view } = (window as any).fixture;
         const rule = element.getBoundingClientRect();
@@ -784,11 +785,11 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       assert.ok(Math.abs(rule.width - 1) < 0.08, JSON.stringify({ zoom, rule }));
       assert.ok(Math.abs(rule.topGap) < 0.25 && Math.abs(rule.bottomGap) < 0.25, JSON.stringify({ zoom, rule }));
     };
-    const homeX: number = await page.evaluate(leftEdge);
+    const homeX: number = await page.evaluate("fixture.layout().text.left");
     await page.getByRole("button", { name: "Zoom out", exact: true }).tap();
-    await assertLeftZoom(0.9, homeX);
+    await assertLeftZoom(0.9, homeX, "text");
     await page.getByRole("button", { name: "Reset zoom", exact: true }).tap();
-    await assertLeftZoom(1, homeX);
+    await assertLeftZoom(1, homeX, "text");
 
     await page.evaluate("fixture.view.scrollDOM.scrollLeft -= 110");
     const pannedLeftRuleX = await guideX();
@@ -1107,7 +1108,8 @@ test("note ink moves with the scroller and stays registered through mobile pinch
           const layout = fixture.layout();
           const inkX = surface.toCanvasPoints(stroke)[0].x + layout.viewport.left;
           samples.push({ zoom, width: box.width, top: box.top - view.documentTop, bottom: box.bottom - layer.bottom,
-            offsets: [layout.title.left, layout.properties.left, inkX].map(x => (x - box.left) / zoom) });
+            offsets: [layout.title.left - box.left, layout.properties.left - box.left,
+              (inkX - layout.text.left) / zoom] });
         }
       }
       return samples;
@@ -1162,6 +1164,57 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       return {hadStroke, savedUnwantedStroke: ink.strokes.length !== count, contraction, afterButton: surface.noteZoom};
     })()`);
     assert.deepEqual(recoveredZoom, { hadStroke: true, savedUnwantedStroke: false, contraction: 1.75, afterButton: 2.4 });
+
+    await page.addStyleTag({ content: `
+      .test-note-chrome::-webkit-scrollbar { width: 12px; height: 8px; }
+      .test-note-chrome::-webkit-scrollbar-thumb { border: 3px solid transparent; }
+    ` });
+    const zoomChrome = await page.evaluate(`(async () => {
+      const { view, notes, layout } = fixture;
+      const ink = notes.get("Synced Note.md");
+      const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+      const scroller = view.scrollDOM;
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      surface.setZoom(1);
+      await settle();
+      scroller.classList.add("test-note-chrome");
+      scroller.style.paddingTop = "32px";
+      surface.measureNoteChrome();
+      surface.updateNoteWidth();
+      scroller.scrollTop = 0;
+      scroller.scrollLeft = surface.workspaceSideRoom - 70;
+      await settle();
+      const sizes = [];
+      for (const zoom of [1, 0.1, 2.5, 1]) {
+        surface.setZoom(zoom);
+        await settle();
+        const {title, properties, text} = layout();
+        const track = getComputedStyle(scroller, "::-webkit-scrollbar");
+        const thumb = getComputedStyle(scroller, "::-webkit-scrollbar-thumb");
+        sizes.push({
+          zoom, title, properties, text, scroll: scroller.scrollTop,
+          verticalBar: (parseFloat(track.width) || 0) * zoom,
+          horizontalBar: (parseFloat(track.height) || 0) * zoom,
+          thumbBorder: (parseFloat(thumb.borderLeftWidth) || 0) * zoom
+        });
+      }
+      return sizes;
+    })()`) as { zoom: number; title: Bounds; properties: Bounds; text: Bounds; scroll: number;
+      verticalBar: number; horizontalBar: number; thumbBorder: number }[];
+    const baseline = zoomChrome[0];
+    assert.ok(baseline.verticalBar === 12 && baseline.horizontalBar === 8);
+    for (const sample of zoomChrome) {
+      assert.equal(sample.scroll, 0, JSON.stringify(sample));
+      for (const element of ["title", "properties"] as const) {
+        for (const dimension of ["left", "top", "width", "height"] as const) {
+          assert.ok(Math.abs(sample[element][dimension] - baseline[element][dimension]) < 2.5,
+            JSON.stringify({ element, dimension, baseline, sample }));
+        }
+      }
+      assert.ok(Math.abs(sample.verticalBar - baseline.verticalBar) < 0.2
+        && Math.abs(sample.horizontalBar - baseline.horizontalBar) < 0.2
+        && Math.abs(sample.thumbBorder - baseline.thumbBorder) < 1, JSON.stringify(sample));
+    }
   } finally {
     await browser.close();
   }

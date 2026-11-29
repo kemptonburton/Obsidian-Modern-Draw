@@ -100,6 +100,7 @@
 .cm-scroller:has(> .modern-draw-ink-layer) {
   position: relative;
   overflow-x: auto;
+  overflow-anchor: none;
   /* Keep native finger scrolling. Modern Draw handles pinch within the note. */
   touch-action: pan-x pan-y;
 }
@@ -116,6 +117,24 @@
   width: auto;
   height: auto;
   zoom: var(--modern-draw-note-zoom);
+}
+
+.cm-editor > .cm-scroller.modern-draw-zoomed:not(.modern-draw-measuring-chrome) {
+  padding-top: calc(var(--modern-draw-note-padding-top, 0px) / var(--modern-draw-note-zoom)) !important;
+  border-top-width: calc(var(--modern-draw-note-border-top, 0px) / var(--modern-draw-note-zoom)) !important;
+}
+
+.cm-editor > .cm-scroller.modern-draw-zoomed[data-modern-draw-scrollbar]:not(.modern-draw-measuring-chrome, .modern-draw-pinching)::-webkit-scrollbar {
+  width: calc(var(--modern-draw-scrollbar-width) / var(--modern-draw-note-zoom));
+  height: calc(var(--modern-draw-scrollbar-height) / var(--modern-draw-note-zoom));
+}
+
+.cm-editor > .cm-scroller.modern-draw-zoomed[data-modern-draw-scrollbar]:not(.modern-draw-measuring-chrome, .modern-draw-pinching)::-webkit-scrollbar-thumb {
+  border-width:
+    calc(var(--modern-draw-scrollbar-top) / var(--modern-draw-note-zoom))
+    calc(var(--modern-draw-scrollbar-right) / var(--modern-draw-note-zoom))
+    calc(var(--modern-draw-scrollbar-bottom) / var(--modern-draw-note-zoom))
+    calc(var(--modern-draw-scrollbar-left) / var(--modern-draw-note-zoom));
 }
 
 .cm-scroller.modern-draw-zoomed > .cm-sizer > .modern-draw-note-header {
