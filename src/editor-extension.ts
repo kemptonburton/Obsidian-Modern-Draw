@@ -1,7 +1,8 @@
-import { Compartment, EditorSelection, EditorState, Prec, StateEffect, Transaction, type Extension, type SelectionRange, type Text } from "@codemirror/state";
+import { ChangeSet, Compartment, EditorSelection, EditorState, Prec, StateEffect, Transaction, type Extension, type SelectionRange, type Text } from "@codemirror/state";
 import { Decoration, EditorView, ViewPlugin, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 import { invertedEffects, isolateHistory, redo as redoEditor, redoDepth, undo as undoEditor, undoDepth } from "@codemirror/commands";
 import { editorInfoField, MarkdownView, Menu, Platform, setIcon, type App, type MarkdownFileInfo } from "obsidian";
+import { diffChars } from "diff";
 import type { ControllerChange, ModernDrawController } from "./controller";
 import {
   distanceToSegment,
@@ -441,8 +442,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           this.preferInkUndo = false;
           const oldText = update.startState.doc.toString();
           const newText = update.state.doc.toString();
-          const transactions = update.transactions;
-          this.document.syncDocumentText(oldText, newText, (position) => mapPosition(position, transactions));
+          this.document.syncDocumentText(oldText, newText, noteAnchorMapper(update.transactions));
           this.updateControls();
         }
 
@@ -622,9 +622,27 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         button.setAttribute("aria-label", label);
         button.setAttribute("data-tooltip-position", "top");
         setIcon(button, icon);
+        let pencilPress: number | null = null;
+        let pencilActivation = -Infinity;
+        button.addEventListener("pointerdown", (event) => {
+          pencilActivation = -Infinity;
+          pencilPress = event.pointerType === "pen" && event.isPrimary && event.button === 0 ? event.pointerId : null;
+          if (pencilPress !== null) event.preventDefault();
+        });
+        button.addEventListener("pointercancel", () => { pencilPress = null; });
+        button.addEventListener("pointerleave", () => { pencilPress = null; });
+        button.addEventListener("pointerup", (event) => {
+          if (event.pointerType !== "pen" || event.pointerId !== pencilPress) return;
+          pencilPress = null;
+          pencilActivation = event.timeStamp;
+          event.preventDefault();
+          event.stopPropagation();
+          action();
+        });
         button.addEventListener("click", (event) => {
           event.preventDefault();
           event.stopPropagation();
+          if ((event.detail > 0 || (event as PointerEvent).pointerType === "pen") && event.timeStamp - pencilActivation < 400) return;
           action();
         });
         this.selectionMenu.appendChild(button);
@@ -2310,7 +2328,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         for (const stroke of strokes) {
           this.drawStroke(stroke, scrollRect, buffer, lineTops, selectedWithText.has(stroke.id) ? textSelectionColor : undefined);
         }
-        if (this.activeStroke && !this.doubleTap.tracking) this.drawStroke(this.activeStroke, scrollRect, buffer, lineTops);
+        if (this.activeStroke && (this.activeStroke.stylus || !this.doubleTap.tracking)) {
+          this.drawStroke(this.activeStroke, scrollRect, buffer, lineTops);
+        }
         const cursorImage = this.cursorImageSelection(scrollRect);
         const selectionBounds = this.selectionOverlayBounds(scrollRect, cursorImage?.bounds);
         this.drawSelection(selectionBounds);
@@ -2888,13 +2908,48 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
     ];
 }
 
-function mapPosition(position: number, transactions: readonly Transaction[]): number {
-  let mapped = position;
-  for (const transaction of transactions) {
+function noteAnchorMapper(transactions: readonly Transaction[]): (position: number) => number {
+  const steps = transactions.map((transaction) => {
     const continuingBelow = transaction.effects.some((effect) => effect.is(continueBelowInk));
-    mapped = transaction.changes.mapPos(mapped, continuingBelow ? -1 : 1);
+    const before = transaction.startState.doc;
+    let reload = false;
+    const userEvent = transaction.annotation(Transaction.userEvent);
+    if (transaction.docChanged && (!userEvent || transaction.isUserEvent("set"))) {
+      transaction.changes.iterChanges((from, to, _fromNew, _toNew, insert) => {
+        reload ||= from < to && insert.length > 0 &&
+          (from === 0 && to === before.length || before.lineAt(from).number !== before.lineAt(to).number);
+      });
+    }
+    if (!reload) return (position: number) => transaction.changes.mapPos(position, continuingBelow ? -1 : 1);
+
+    // Obsidian's file reload can group unrelated edits into one multiline replacement.
+    const changes = refineNoteReplacement(before.toString(), transaction.newDoc.toString());
+    return (position: number) => changes?.mapPos(position, position === before.length ? -1 : 1)
+      ?? Math.min(position, transaction.newDoc.length);
+  });
+  return (position) => steps.reduce((mapped, step) => step(mapped), position);
+}
+
+function refineNoteReplacement(before: string, after: string): ChangeSet | undefined {
+  const parts = diffChars(before, after, { timeout: 35, maxEditLength: 4096 });
+  if (!parts) return;
+  const changes: { from: number; to: number; insert: string }[] = [];
+  let offset = 0;
+  let pending: (typeof changes)[number] | undefined;
+  for (const part of parts) {
+    if (!part.added && !part.removed) {
+      pending = undefined;
+      offset += part.value.length;
+      continue;
+    }
+    if (!pending) {
+      pending = { from: offset, to: offset, insert: "" };
+      changes.push(pending);
+    }
+    if (part.added) pending.insert += part.value;
+    else pending.to = offset += part.value.length;
   }
-  return mapped;
+  return ChangeSet.of(changes, before.length);
 }
 
 function mergeRectangles(first: Rectangle, second: Rectangle): Rectangle {

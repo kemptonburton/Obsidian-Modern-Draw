@@ -26,7 +26,7 @@ export function createStrokeOutline(
   }));
   return getStroke(
     stylus
-      ? smoothStylusSamples(simplifyPoints(samples, STYLUS_SAMPLE_DISTANCE * zoom), zoom, stroke.width, smoothing)
+      ? roundStylusTurns(smoothStylusSamples(simplifyPoints(samples, STYLUS_SAMPLE_DISTANCE * zoom), zoom, stroke.width, smoothing), zoom, smoothing)
       : samples,
     {
       size: stroke.width * zoom,
@@ -43,7 +43,7 @@ export function createStrokeOutline(
 }
 
 function smoothStylusSamples(samples: InkStroke["points"], zoom: number, width: number, smoothing: number): InkStroke["points"] {
-  const maximumShift = Math.min(0.7, width * 0.3) * zoom;
+  const maximumShift = Math.min(1, width * 0.35) * zoom;
   return samples.map((point, index) => {
     if (!index || index === samples.length - 1) return point;
     const { x, y, pressure } = point;
@@ -60,6 +60,38 @@ function smoothStylusSamples(samples: InkStroke["points"], zoom: number, width: 
     return { x: x + dx * blend, y: y + dy * blend, pressure: adjustedPressure };
   });
 }
+
+/** Fill the gaps around broad turns without rounding off sharp corners or moving the Pencil tip. */
+function roundStylusTurns(samples: InkStroke["points"], zoom: number, smoothing: number): InkStroke["points"] {
+  if (samples.length < 3 || !smoothing) return samples;
+  const rounded = [samples[0]];
+  for (let index = 1; index < samples.length - 1; index++) {
+    const before = samples[index - 1];
+    const point = samples[index];
+    const after = samples[index + 1];
+    const into = { x: point.x - before.x, y: point.y - before.y };
+    const away = { x: after.x - point.x, y: after.y - point.y };
+    const firstLength = Math.hypot(into.x, into.y);
+    const secondLength = Math.hypot(away.x, away.y);
+    const shortest = Math.min(firstLength, secondLength);
+    const alignment = (into.x * away.x + into.y * away.y) / (firstLength * secondLength || 1);
+    if (shortest < 2 * zoom || alignment < 0 || alignment > 0.998) {
+      rounded.push(point);
+      continue;
+    }
+    const reach = shortest * smoothing * 0.35;
+    const start = { x: point.x - into.x * reach / firstLength, y: point.y - into.y * reach / firstLength };
+    const end = { x: point.x + away.x * reach / secondLength, y: point.y + away.y * reach / secondLength };
+    rounded.push({ ...start, pressure: point.pressure }, {
+      x: (start.x + 2 * point.x + end.x) / 4,
+      y: (start.y + 2 * point.y + end.y) / 4,
+      pressure: point.pressure
+    }, { ...end, pressure: point.pressure });
+  }
+  rounded.push(samples[samples.length - 1]);
+  return rounded;
+}
+
 export function outlineToSvgPath(outline: readonly number[][]): string {
   if (outline.length === 0) return "";
   if (outline.length === 1) {

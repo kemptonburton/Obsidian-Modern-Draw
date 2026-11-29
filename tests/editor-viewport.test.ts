@@ -556,7 +556,21 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await lasso.tap();
     await lassoImage();
     await palette.waitFor({ state: "hidden" });
-    await deleteSelection.tap();
+    await deleteSelection.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      for (const type of ["pointerdown", "pointercancel", "pointerup"]) {
+        button.dispatchEvent(new PointerEvent(type, { pointerId: 68, pointerType: "pen", isPrimary: true,
+          clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, bubbles: true, cancelable: true }));
+      }
+    });
+    assert.equal(await page.evaluate("fixture.ink.floatingImages.length"), 1);
+    await deleteSelection.evaluate((button) => {
+      const rect = button.getBoundingClientRect();
+      for (const type of ["pointerdown", "pointerup"]) {
+        button.dispatchEvent(new PointerEvent(type, { pointerId: 69, pointerType: "pen", isPrimary: true,
+          clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2, bubbles: true, cancelable: true }));
+      }
+    });
     assert.equal(await page.evaluate("fixture.ink.floatingImages.length"), 0);
     assert.equal(await page.evaluate("fixture.view.state.doc.line(8).text"), "");
     await undo.tap();
@@ -942,6 +956,61 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     }
     assert.ok(Math.abs(importedNote.guideEndGap) < 2, JSON.stringify({ guideEndGap: importedNote.guideEndGap }));
     assert.equal(importedNote.sameDocument, true);
+
+    const reload = await page.evaluate(`(async () => {
+      const { view } = fixture;
+      const oldText = "---\\nupdated: 9:45\\n---" + "\\n".repeat(11);
+      const newText = oldText.replace("9:45", "10:44") + "\\n\\nkkk";
+      fixture.openNote("Synced Note.md");
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: oldText } });
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const ink = fixture.notes.get("Synced Note.md");
+      const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+      const positions = [view.state.doc.line(4).from, view.state.doc.line(5).from, oldText.length];
+      const pen = { tool: "pen", stylus: true, width: 3, color: "#181818", opacity: 1, horizontalOrigin: 0,
+        points: [{ x: 65, y: 5, pressure: 0.5 }, { x: 80, y: 11, pressure: 0.5 }] };
+      ink.commit(positions.map((pos, i) => ({ ...pen, id: "sync-ink-" + i, anchor: { pos, lineText: "" } })));
+      const prefix = oldText.indexOf("updated:");
+      view.dispatch({ changes: { from: prefix, to: oldText.length, insert: newText.slice(prefix) }, userEvent: "set" });
+      const afterTextSync = ink.strokes.map(stroke => stroke.anchor);
+      const saved = ink.data();
+      ink.applySynced(saved, true);
+      const afterSidecarSync = ink.strokes.map(stroke => stroke.anchor);
+      const textBelow = view.state.doc.line(view.state.doc.lines).text;
+      view.dispatch({ changes: { from: 0, to: newText.length, insert: newText.replace("10:44", "100:44") + "\\nEnd" } });
+      const afterFullReload = ink.strokes.map(stroke => stroke.anchor);
+      surface.setActiveTool("pen");
+      surface.applyColor("#6d28d9");
+      view.scrollDOM.scrollTop = 0;
+      const context = fixture.canvas.getContext("2d");
+      const fill = context.fill;
+      let livePainted = false;
+      context.fill = function (...args) {
+        if (args[0] instanceof Path2D && this.fillStyle === "#6d28d9") livePainted = true;
+        return fill.apply(this, args);
+      };
+      const viewport = view.scrollDOM.getBoundingClientRect();
+      const dispatch = (type, dx) => view.scrollDOM.dispatchEvent(new PointerEvent(type, {
+        pointerId: 71, pointerType: "pen", isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1,
+        clientX: viewport.left + 160 + dx, clientY: viewport.top + 110, pressure: 0.5, bubbles: true, cancelable: true
+      }));
+      dispatch("pointerdown", 0);
+      dispatch("pointermove", 4);
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      const paintedDuringTap = surface.doubleTap.tracking && livePainted;
+      dispatch("pointerup", 4);
+      surface.doubleTap.reset();
+      context.fill = fill;
+      return { positions, afterTextSync, afterSidecarSync, afterFullReload, paintedDuringTap, textBelow };
+    })()`) as { positions: number[]; afterTextSync: { pos: number; lineText: string }[];
+      afterSidecarSync: { pos: number; lineText: string }[]; afterFullReload: { pos: number; lineText: string }[];
+      paintedDuringTap: boolean; textBelow: string };
+    const expectedAnchors = reload.positions.map(pos => ({ pos: pos + 1, lineText: "" }));
+    assert.deepEqual(reload.afterTextSync, expectedAnchors);
+    assert.deepEqual(reload.afterSidecarSync, expectedAnchors);
+    assert.deepEqual(reload.afterFullReload, reload.positions.map(pos => ({ pos: pos + 2, lineText: "" })));
+    assert.equal(reload.textBelow, "kkk");
+    assert.equal(reload.paintedDuringTap, true);
   } finally {
     await browser.close();
   }

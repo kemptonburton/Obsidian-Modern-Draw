@@ -1034,7 +1034,9 @@ class CanvasInkSurface {
       this.renderedSmoothing = smoothing;
     }
     this.gestureInk.replaceChildren();
-    if (this.activeStroke && !this.doubleTap.tracking) this.gestureInk.appendChild(this.createStrokePath(this.activeStroke));
+    if (this.activeStroke && (this.activeStroke.stylus || !this.doubleTap.tracking)) {
+      this.gestureInk.appendChild(this.createStrokePath(this.activeStroke));
+    }
     if (this.lassoPath.length > 1) {
       const shape = document.createElementNS(SVG_NAMESPACE, "polygon");
       shape.classList.add("modern-draw-canvas-marquee");
