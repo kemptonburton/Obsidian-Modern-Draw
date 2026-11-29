@@ -124,10 +124,6 @@
   zoom: calc(1 / var(--modern-draw-note-zoom));
 }
 
-.cm-scroller.modern-draw-zoomed:has(> .modern-draw-ink-layer[data-layout="center"]) > .cm-sizer > .modern-draw-note-header {
-  margin-inline-start: calc((100% - 100% / var(--modern-draw-note-zoom)) / 2);
-}
-
 /* Keep the same line breaks as the note surface scales. */
 .cm-scroller:has(> .modern-draw-ink-layer) > :is(.cm-sizer, .cm-content) {
   flex-shrink: 0;
@@ -156,8 +152,7 @@
 .modern-draw-margin-guide {
   position: absolute;
   bottom: 0;
-  width: 1px;
-  zoom: calc(1 / var(--modern-draw-note-zoom, 1));
+  width: calc(1px / var(--modern-draw-note-zoom, 1));
   background: var(--text-normal, currentColor);
   opacity: 0.15;
   pointer-events: none;

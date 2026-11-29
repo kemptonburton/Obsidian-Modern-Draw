@@ -267,6 +267,38 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     const initial = await page.evaluate<{ textY: number; scrollHeight: number }>("fixture.location()");
     await page.touchscreen.tap(330, initial.textY);
     assert.equal(await page.evaluate("fixture.view.contentDOM.isContentEditable"), false);
+    const centeredX = await page.evaluate<number>("fixture.layout().text.left");
+    const wheelBefore = await page.evaluate(`(() => {
+      const {view} = fixture;
+      const scroll = view.scrollDOM;
+      let reachedContent = 0;
+      view.contentDOM.addEventListener("wheel", () => { reachedContent++; scroll.scrollTop += 80; }, {once: true});
+      const start = scroll.scrollTop;
+      const canceled = !view.contentDOM.dispatchEvent(new WheelEvent("wheel", {
+        ctrlKey: true, deltaY: 80, clientY: 400, bubbles: true, cancelable: true
+      }));
+      return {start, canceled, reachedContent};
+    })()`) as { start: number; canceled: boolean; reachedContent: number };
+    await page.waitForFunction("Math.abs(fixture.view.scaleY - 0.9) < 0.005");
+    assert.equal(wheelBefore.canceled, true);
+    assert.equal(wheelBefore.reachedContent, 0);
+    assert.ok(Math.abs(await page.evaluate<number>("fixture.view.scrollDOM.scrollTop") - wheelBefore.start) < 1.5);
+    assert.ok(Math.abs(await page.evaluate<number>("fixture.layout().text.left") - centeredX) < 1.5);
+    await page.getByRole("button", { name: "Reset zoom", exact: true }).tap();
+    await page.waitForFunction("Math.abs(fixture.view.scaleY - 1) < 0.005");
+    const gesture = async (type: "gesturestart" | "gesturechange" | "gestureend", scale: number) => {
+      await page.locator(".cm-content").evaluate((target, { type, ...data }) => {
+        const event = new Event(type, { bubbles: true, cancelable: true });
+        target.dispatchEvent(Object.assign(event, data));
+      }, { type, scale, clientX: 330, clientY: initial.textY });
+    };
+    await gesture("gesturestart", 1);
+    await gesture("gesturechange", 1.6);
+    await page.waitForFunction("Math.abs(fixture.view.scaleY - 1.6) < 0.005");
+    assert.ok(Math.abs(await page.evaluate<number>("fixture.layout().text.left") - centeredX) < 1.5);
+    await gesture("gesturechange", 1);
+    await gesture("gestureend", 1);
+    await page.waitForFunction("Math.abs(fixture.view.scaleY - 1) < 0.005");
 
     const session = useWebKit ? null : await page.context().newCDPSession(page);
     const points = (spread: number, x = 330) => [
@@ -305,6 +337,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await checkRegistration(zoom);
       checkHeaderSize(await page.evaluate<Layout>("fixture.layout()"));
+      assert.ok(Math.abs(await page.evaluate<number>("fixture.layout().text.left") - centeredX) < 1.5);
       const settled = await page.evaluate<typeof initial & { inkY: number }>("fixture.location()");
       assert.ok(Math.abs(settled.textY - initial.textY) < 3, JSON.stringify({ initial, settled }));
       assert.ok(Math.abs(settled.inkY - settled.textY) < 3, JSON.stringify(settled));
@@ -895,13 +928,13 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const baseline = offsets();
       const samples = [];
       for (const zoom of [0.24, 0.45, 0.6, 0.32]) {
-        surface.setZoom(zoom, x, y);
+        surface.setZoom(zoom, y);
         await settle();
         samples.push({ zoom, offsets: offsets() });
       }
       const writing = [];
       for (const [id, beforeZoom] of [[47, 0.32], [48, 1.6]]) {
-        surface.setZoom(beforeZoom, x, y);
+        surface.setZoom(beforeZoom, y);
         await settle();
         const stroke = await write(id);
         const first = stroke.points[0];

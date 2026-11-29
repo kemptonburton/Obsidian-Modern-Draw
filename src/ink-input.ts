@@ -46,6 +46,8 @@ export function guardDrawingTouches(
   // Participating contacts still qualify for another pinch, but can't start a native pan on their own.
   const navigationTouches = new Map<number, { suppressPan: boolean; detach?: AbortController }>();
   let pinch: { first: number; second: number; x: number; y: number; distance: number } | undefined;
+  let zoomInput: "touch" | "gesture" | undefined;
+  let nativeScale: number | undefined;
 
   const endMissingTouches = (event: TouchEvent): void => {
     const live = new Set(Array.from(event.touches, ({ identifier }) => identifier));
@@ -57,7 +59,11 @@ export function guardDrawingTouches(
     for (const id of blockedTouches) if (!live.has(id)) blockedTouches.delete(id);
     if (!pinch || live.has(pinch.first) && live.has(pinch.second)) return;
     pinch = undefined;
-    onPinchEnd?.();
+    if (zoomInput !== "gesture") {
+      zoomInput = undefined;
+      if (event.type !== "touchcancel") nativeScale = undefined;
+      onPinchEnd?.();
+    }
   };
 
   // WebKit can start scrolling even after a canceled pointerdown. Cancel the
@@ -85,7 +91,10 @@ export function guardDrawingTouches(
     if (onPinch && (!drawing || canInterrupt) && navigationTouches.size >= 2) {
       const contacts = Array.from(event.touches).filter(({ identifier }) =>
         navigationTouches.has(identifier) && !blockedTouches.has(identifier));
-      const [first, second] = contacts.sort((a, b) => a.identifier - b.identifier);
+      const previous = pinch;
+      const first = contacts.find(touch => touch.identifier === previous?.first) ?? contacts[0];
+      const second = contacts.find(touch => touch.identifier === previous?.second && touch !== first)
+        ?? contacts.find(touch => touch !== first);
       if (first && second) {
         if (canInterrupt) touchInteraction?.interrupt();
         navigationTouches.get(first.identifier)!.suppressPan = true;
@@ -93,10 +102,11 @@ export function guardDrawingTouches(
         const x = (first.clientX + second.clientX) / 2;
         const y = (first.clientY + second.clientY) / 2;
         const distance = Math.hypot(first.clientX - second.clientX, first.clientY - second.clientY);
-        const previous = pinch;
         pinch = { first: first.identifier, second: second.identifier, x, y, distance };
-        if (!starting && previous?.first === pinch.first && previous.second === pinch.second
-          && previous.distance > 0 && distance > 0) {
+        if (zoomInput !== "gesture" && !starting && previous?.first === pinch.first && previous.second === pinch.second
+          && previous.distance > 0 && distance > 0
+          && (distance !== previous.distance || x !== previous.x || y !== previous.y)) {
+          zoomInput = "touch";
           onPinch({ clientX: x, clientY: y, deltaX: x - previous.x, deltaY: y - previous.y, scale: distance / previous.distance });
         }
         block = true;
@@ -139,6 +149,48 @@ export function guardDrawingTouches(
   host.addEventListener("touchmove", guard, { capture: true, passive: false, signal });
   host.addEventListener("touchend", release, { capture: true, passive: true, signal });
   host.addEventListener("touchcancel", release, { capture: true, passive: true, signal });
+  if (onPinch) {
+    // WebKit can deliver a native gesture even when the note receives no touchmove.
+    const nativeGesture = (event: Event): void => {
+      if (isControl(event.target)) return;
+      event.preventDefault();
+      if (event.type === "gestureend") {
+        nativeScale = undefined;
+        if (zoomInput === "gesture") {
+          zoomInput = undefined;
+          onPinchEnd?.();
+        }
+        return;
+      }
+      if (event.type === "gesturestart") {
+        nativeScale = 1;
+        if (zoomInput === "gesture") {
+          zoomInput = undefined;
+          onPinchEnd?.();
+        }
+        return;
+      }
+      const { scale, clientX, clientY } = event as Event & { scale: number; clientX: number; clientY: number };
+      if (nativeScale === undefined || !Number.isFinite(scale) || scale <= 0 || scale === nativeScale) return;
+      const delta = scale / nativeScale;
+      nativeScale = scale;
+      if (zoomInput === "touch" || blockedTouches.size) return;
+      if (hasInkGesture()) {
+        if (!touchInteraction?.canInterrupt()) return;
+        touchInteraction.interrupt();
+      }
+      const bounds = viewport.getBoundingClientRect();
+      zoomInput = "gesture";
+      onPinch({
+        clientX: Number.isFinite(clientX) ? clientX : (bounds.left + bounds.right) / 2,
+        clientY: Number.isFinite(clientY) ? clientY : (bounds.top + bounds.bottom) / 2,
+        deltaX: 0, deltaY: 0, scale: delta
+      });
+    };
+    for (const type of ["gesturestart", "gesturechange", "gestureend"]) {
+      viewport.addEventListener(type, nativeGesture, { capture: true, passive: false, signal });
+    }
+  }
   return () => {
     listeners.abort();
     for (const contact of navigationTouches.values()) contact.detach?.abort();

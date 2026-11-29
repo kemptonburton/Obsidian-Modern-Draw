@@ -3,9 +3,9 @@ import test from "node:test";
 import { guardDrawingTouches, isPalmPointer, type PinchGesture } from "../src/ink-input";
 import { DEFAULT_SETTINGS } from "../src/model";
 
-const viewport = {
+const viewport = Object.assign(new EventTarget(), {
   getBoundingClientRect: () => ({ left: 20, top: 100, right: 320, bottom: 500, height: 400 })
-} as HTMLElement;
+}) as HTMLElement;
 const settings = { ...DEFAULT_SETTINGS, writingHand: "left" } as const;
 
 test("the palm rest rejects finger input and permits the stylus at the same point", () => {
@@ -85,6 +85,38 @@ test("a pinch survives zoom virtualizing its original touch target", () => {
   dispatchTouch(line, "touchcancel", [first, moved], []);
   assert.equal(finished, 1);
   assert.equal(dispatchTouch(line, "touchmove", [moved], [first, moved]), true);
+  detach();
+});
+
+test("native gestures can zoom without touchmove and use only one event stream", () => {
+  const host = new EventTarget() as HTMLElement;
+  const gestures: PinchGesture[] = [];
+  let finished = 0;
+  const detach = guardDrawingTouches(host, viewport, () => settings, () => false, () => false,
+    gesture => gestures.push(gesture), () => finished++);
+  const native = (type: string, scale: number) => {
+    const event = new Event(type, { cancelable: true });
+    Object.assign(event, { scale, clientX: 100, clientY: 200 });
+    assert.equal(viewport.dispatchEvent(event), false);
+  };
+  native("gesturestart", 1);
+  native("gesturechange", 1.5);
+  native("gesturechange", 0.75);
+  native("gestureend", 0.75);
+  assert.deepEqual(gestures.map(gesture => gesture.scale), [1.5, 0.5]);
+  assert.equal(finished, 1);
+
+  const first = { identifier: 1, clientX: 80, clientY: 200 };
+  const second = { identifier: 2, clientX: 120, clientY: 200 };
+  const spread = { ...second, clientX: 160 };
+  dispatchTouch(host, "touchstart", [first, second]);
+  native("gesturestart", 1);
+  dispatchTouch(host, "touchmove", [spread], [first, spread]);
+  native("gesturechange", 2);
+  dispatchTouch(host, "touchend", [first, spread], []);
+  native("gestureend", 2);
+  assert.deepEqual(gestures.map(gesture => gesture.scale), [1.5, 0.5, 2]);
+  assert.equal(finished, 2);
   detach();
 });
 
