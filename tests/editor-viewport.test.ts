@@ -86,7 +86,8 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       title.textContent = "Lecture Notes";
       const properties = document.createElement("div");
       properties.className = "metadata-container";
-      properties.textContent = "Properties";
+      properties.innerHTML = '<svg class="metadata-property-icon" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>'
+        + '<span class="metadata-property-label">Properties</span>';
       view.scrollDOM.insertBefore(sizer, view.contentDOM);
       sizer.append(title, properties, view.contentDOM);
       const canvas = document.querySelector(".modern-draw-overlay");
@@ -130,7 +131,8 @@ test("note ink moves with the scroller and stays registered through mobile pinch
             return {left, top, width, height};
           };
           return {viewport: bounds(view.scrollDOM), toolbar: bounds(view.dom.querySelector(".modern-draw-toolbar")),
-            title: bounds(title), properties: bounds(properties), text: bounds(view.contentDOM)};
+            title: bounds(title), properties: bounds(properties), text: bounds(view.contentDOM),
+            propertyIcon: bounds(properties.querySelector("svg")), propertyLabel: bounds(properties.querySelector("span"))};
         },
         imageRegistration() {
           const image = view.dom.querySelector(".modern-draw-floating-image img:not([hidden] *)");
@@ -234,8 +236,9 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         .cm-scroller { overflow: auto; padding: 8px 16px; }
         .cm-sizer { display: flex; flex-direction: column; max-width: 700px; margin-inline: auto; }
         .cm-line { line-height: 24px; }
-        .inline-title { line-height: 32px; font-size: 26px; }
-        .metadata-container { height: 48px; }
+        .inline-title { line-height: 32px; font-size: 26px; margin-block-end: 6px; }
+        .metadata-container { height: 48px; font-size: max(13px, 1em); margin-block: 3px 12px; }
+        .metadata-property-icon { width: 1em; height: 1em; }
         .metadata-container.is-collapsed { height: 16px; }
         .modern-draw-selection-toolbar { position: absolute; }
       `
@@ -257,6 +260,22 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       assert.ok(Math.abs(actual.y - imageBaseline.y * zoom) < 1.5, JSON.stringify({ actual, imageBaseline, zoom }));
       return actual;
     };
+    type Bounds = { left: number; top: number; width: number; height: number };
+    type Layout = Record<"viewport" | "toolbar" | "title" | "properties" | "text" | "propertyIcon" | "propertyLabel", Bounds>;
+    const headerAt100 = await page.evaluate<Layout>("fixture.layout()");
+    const checkHeaderSize = (layout: Layout) => {
+      for (const key of ["title", "properties", "propertyIcon", "propertyLabel"] as const) {
+        for (const dimension of ["width", "height"] as const) {
+          assert.ok(Math.abs(layout[key][dimension] - headerAt100[key][dimension]) < 1,
+            JSON.stringify({ key, dimension, actual: layout[key], expected: headerAt100[key] }));
+        }
+      }
+      for (const [above, below] of [["title", "properties"], ["properties", "text"]] as const) {
+        const gapAt100 = headerAt100[below].top - (headerAt100[above].top + headerAt100[above].height);
+        const gap = layout[below].top - (layout[above].top + layout[above].height);
+        assert.ok(Math.abs(gap - gapAt100) < 1, JSON.stringify({ above, below, gapAt100, gap }));
+      }
+    };
 
     await page.evaluate("fixture.view.focus(); fixture.controller.setTool('pen')");
     await page.waitForFunction("!fixture.view.contentDOM.isContentEditable && document.activeElement !== fixture.view.contentDOM");
@@ -269,7 +288,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       { x: x - spread, y: Math.round(initial.textY), id: 1 },
       { x: x + spread, y: Math.round(initial.textY), id: 2 }
     ];
-    const touch = async (type: "touchStart" | "touchMove" | "touchEnd", touchPoints: ReturnType<typeof points>) => {
+    const touch = async (type: "touchStart" | "touchMove" | "touchEnd" | "touchCancel", touchPoints: ReturnType<typeof points>) => {
       if (session) {
         await session.send("Input.dispatchTouchEvent", { type, touchPoints });
       } else {
@@ -277,24 +296,30 @@ test("note ink moves with the scroller and stays registered through mobile pinch
           const event = new Event(gesture.type.toLowerCase(), { bubbles: true, cancelable: true });
           const changed = gesture.touchPoints.map(({ x, y, id }) => ({ clientX: x, clientY: y, identifier: id }));
           Object.defineProperties(event, { changedTouches: { value: changed }, touches: {
-            value: gesture.type === "touchEnd" ? [] : changed
+            value: gesture.released ? [] : changed
           } });
           target.dispatchEvent(event);
-        }, { type, touchPoints: type === "touchEnd" ? points(35) : touchPoints });
+        }, { type, released: type === "touchEnd" || type === "touchCancel",
+          touchPoints: type === "touchEnd" || type === "touchCancel" ? points(35) : touchPoints });
       }
     };
     let written: { id: string; anchor: number }[] = [];
     let initialGap = 0;
+    const scrollbarWidth = "getComputedStyle(fixture.view.scrollDOM).getPropertyValue('scrollbar-width')";
+    const initialScrollbarWidth = await page.evaluate(scrollbarWidth);
     for (const [start, end, zoom] of [[35, 70, 2], [70, 35, 1]]) {
       await touch("touchStart", points(start));
       await touch("touchMove", points((start + end) / 2));
       await page.waitForFunction("Math.abs(fixture.zoom() - 1.5) < 0.001");
+      assert.equal(await page.evaluate(scrollbarWidth), "none");
       await checkRegistration(1.5);
       await touch("touchMove", points(end));
-      await touch("touchEnd", []);
+      await touch(zoom === 2 ? "touchEnd" : "touchCancel", []);
+      assert.equal(await page.evaluate(scrollbarWidth), initialScrollbarWidth);
       await page.waitForFunction(`fixture.view.scaleY > ${zoom - 0.01} && fixture.view.scaleY < ${zoom + 0.01}`);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await checkRegistration(zoom);
+      checkHeaderSize(await page.evaluate<Layout>("fixture.layout()"));
       const settled = await page.evaluate<typeof initial & { inkY: number }>("fixture.location()");
       assert.ok(Math.abs(settled.textY - initial.textY) < 3, JSON.stringify({ initial, settled }));
       assert.ok(Math.abs(settled.inkY - settled.textY) < 3, JSON.stringify(settled));
@@ -334,8 +359,6 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       await page.waitForFunction(`Math.abs(fixture.view.scaleY - ${zoom}) < 0.005`);
       await checkRegistration(zoom);
     }
-    type Bounds = { left: number; top: number; width: number; height: number };
-    type Layout = Record<"viewport" | "toolbar" | "title" | "properties" | "text", Bounds>;
     const layout = await page.evaluate<Layout>("fixture.layout()");
     await touch("touchStart", points(100));
     await touch("touchMove", points(36));
@@ -344,6 +367,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await checkRegistration(0.36);
     const zoomed = await page.evaluate<Layout>("fixture.layout()");
+    checkHeaderSize(zoomed);
     for (const key of ["viewport", "toolbar"] as const) {
       for (const dimension of ["left", "top", "width", "height"] as const) {
         assert.ok(Math.abs(zoomed[key][dimension] - layout[key][dimension]) < 1, JSON.stringify(zoomed[key]));
@@ -351,10 +375,6 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     }
     assert.ok(Math.abs(zoomed.text.width - layout.text.width * 0.36) < 1, JSON.stringify(zoomed.text));
     for (const key of ["title", "properties"] as const) {
-      for (const dimension of ["width", "height"] as const) {
-        assert.ok(Math.abs(zoomed[key][dimension] - layout[key][dimension]) < 1,
-          JSON.stringify({ key, dimension, before: layout[key], after: zoomed[key] }));
-      }
       assert.ok(Math.abs(zoomed[key].left - layout[key].left) < 1,
         JSON.stringify({ key, before: layout[key], after: zoomed[key] }));
     }
@@ -892,12 +912,16 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         occurrence: 0, x: 250, y: 5200, width: 95 }]);
       const imageRoom = await endRoom(() => view.dom.querySelector(".modern-draw-floating-image img:not([hidden] *)")
         .getBoundingClientRect().bottom);
+      const guide = view.dom.querySelector(".modern-draw-margin-guide");
+      const { scrollDOM } = view;
+      const visibleBottom = scrollDOM.getBoundingClientRect().top + (scrollDOM.clientTop + scrollDOM.clientHeight) * fixture.zoom();
+      const guideEndGap = visibleBottom - guide.getBoundingClientRect().bottom;
       return { freshLine: fresh.anchor.pos, importLine: root.pos, positionError, baseline, samples, writing,
-        rooms: [textRoom, inkRoom, imageRoom], sameDocument: view.state.doc.toString() === source };
+        rooms: [textRoom, inkRoom, imageRoom], guideEndGap, sameDocument: view.state.doc.toString() === source };
     })()`) as { freshLine: number; importLine: number; positionError: number; baseline: number[];
       samples: { zoom: number; offsets: number[] }[];
       writing: { id: string; zoom: number; width: number; height: number; error: number }[];
-      rooms: { blank: number; viewport: number }[]; sameDocument: boolean };
+      rooms: { blank: number; viewport: number }[]; guideEndGap: number; sameDocument: boolean };
     assert.equal(importedNote.freshLine, importedNote.importLine);
     assert.ok(importedNote.positionError < 2, JSON.stringify(importedNote));
     assert.ok(Math.abs(importedNote.baseline[1] - 170 * 24) < 2, JSON.stringify(importedNote));
@@ -916,6 +940,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     for (const room of importedNote.rooms) {
       assert.ok(room.blank >= room.viewport - 3, JSON.stringify(importedNote.rooms));
     }
+    assert.ok(Math.abs(importedNote.guideEndGap) < 2, JSON.stringify({ guideEndGap: importedNote.guideEndGap }));
     assert.equal(importedNote.sameDocument, true);
   } finally {
     await browser.close();

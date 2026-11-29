@@ -389,15 +389,23 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         view.scrollDOM.addEventListener("wheel", this.onWheel, { passive: false });
         view.scrollDOM.addEventListener("scroll", this.requestRender, { passive: true });
 
-        this.resizeObserver = new ResizeObserver(() => {
+        this.resizeObserver = new ResizeObserver((entries) => {
           this.updateNoteWidth();
+          for (const { target, borderBoxSize } of entries) {
+            if (target instanceof HTMLElement && this.observedHeaders.has(target)) {
+              target.style.setProperty("--modern-draw-header-height", `${borderBoxSize?.[0]?.blockSize ?? target.offsetHeight}px`);
+            }
+          }
           this.floatingImages.refresh();
           this.requestRender();
         });
         this.resizeObserver.observe(view.dom);
         this.resizeObserver.observe(this.controls.root);
         this.updateNoteWidth();
-        this.themeObserver = new MutationObserver(() => this.requestRender());
+        this.themeObserver = new MutationObserver(() => {
+          for (const element of this.observedHeaders) this.measureHeaderMargins(element);
+          this.requestRender();
+        });
         this.themeObserver.observe(view.dom.ownerDocument.body, { attributes: true, attributeFilter: ["class"] });
         this.unsubscribeController = dependencies.controller.subscribe((change) => {
           this.applyControllerChange(change);
@@ -502,7 +510,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.view.scrollDOM.removeEventListener("scroll", this.requestRender);
         if (this.pinchFrame !== null) cancelAnimationFrame(this.pinchFrame);
         this.extent.remove();
-        this.view.scrollDOM.classList.remove("modern-draw-left-overflow", "modern-draw-zoomed");
+        this.view.scrollDOM.classList.remove("modern-draw-left-overflow", "modern-draw-zoomed", "modern-draw-pinching");
         this.view.scrollDOM.style.removeProperty("--modern-draw-left-overflow");
         this.inkLayer.remove();
         this.palmRest.remove();
@@ -510,7 +518,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.regionSurface.destroy();
         this.floatingImages.destroy();
         this.selectionToolbar.remove();
-        this.clearPinnedHeader();
+        for (const element of this.observedHeaders) this.clearNoteHeader(element);
         this.view.scrollDOM.style.removeProperty("--modern-draw-note-zoom");
         this.view.scrollDOM.style.removeProperty("--modern-draw-viewport-top");
         this.view.scrollDOM.style.removeProperty("--modern-draw-note-width");
@@ -745,12 +753,14 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         for (const element of this.observedHeaders) {
           if (elements.includes(element)) continue;
           this.resizeObserver.unobserve(element);
+          this.clearNoteHeader(element);
           this.observedHeaders.delete(element);
         }
-        // The header compensates for note zoom, so its translation uses screen pixels.
-        const offset = (this.view.scrollDOM.scrollLeft - this.workspaceLeft) * this.noteZoom;
+        const offset = this.view.scrollDOM.scrollLeft - this.workspaceLeft;
         for (const element of elements) {
           if (!this.observedHeaders.has(element)) {
+            element.style.setProperty("--modern-draw-header-height", `${element.offsetHeight}px`);
+            this.measureHeaderMargins(element);
             this.resizeObserver.observe(element, { box: "border-box" });
             this.observedHeaders.add(element);
           }
@@ -760,11 +770,20 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         }
       }
 
-      private clearPinnedHeader(): void {
-        for (const element of this.headerElements()) {
-          element.classList.remove("modern-draw-pinned-header");
-          element.style.removeProperty("translate");
-        }
+      private measureHeaderMargins(element: HTMLElement): void {
+        element.classList.remove("modern-draw-note-header");
+        const { marginBlockStart, marginBlockEnd } = getComputedStyle(element);
+        element.style.setProperty("--modern-draw-header-margin-start", marginBlockStart);
+        element.style.setProperty("--modern-draw-header-margin-end", marginBlockEnd);
+        element.classList.add("modern-draw-note-header");
+      }
+
+      private clearNoteHeader(element: HTMLElement): void {
+        element.classList.remove("modern-draw-pinned-header", "modern-draw-note-header");
+        element.style.removeProperty("translate");
+        element.style.removeProperty("--modern-draw-header-height");
+        element.style.removeProperty("--modern-draw-header-margin-start");
+        element.style.removeProperty("--modern-draw-header-margin-end");
       }
 
       private headerElements(): HTMLElement[] {
@@ -865,6 +884,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
 
       private onPinch({ clientX, clientY, deltaX, deltaY, scale }: PinchGesture): void {
         this.doubleTap.reset();
+        this.view.scrollDOM.classList.add("modern-draw-pinching");
         const pinch = this.pinchZoom ??= {
           zoom: this.noteZoom,
           anchor: this.captureZoomAnchor(clientX - deltaX, clientY - deltaY)
@@ -887,6 +907,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (this.pinchFrame !== null) cancelAnimationFrame(this.pinchFrame);
         this.pinchFrame = null;
         this.pinchZoom = undefined;
+        this.view.scrollDOM.classList.remove("modern-draw-pinching");
         this.applyZoom(pinch.zoom, pinch.anchor);
         this.requestVerticalSpaceRefresh();
         this.persistZoom();
@@ -2305,7 +2326,6 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         // Paint in the scroller's coordinates so the line moves with native panning.
         this.marginGuide.style.left = `${Math.max(0, this.workspaceSideRoom - 2 / zoom)}px`;
         this.marginGuide.style.top = `${this.view.scrollDOM.scrollTop + (page.top - viewport.top) / zoom}px`;
-        this.marginGuide.style.height = `${page.height / zoom}px`;
       }
 
       textSelectionEdit(transaction: Transaction): TextInkEdit | undefined {
