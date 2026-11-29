@@ -49,6 +49,7 @@ import {
   type InkPoint,
   type InkStroke,
   type ModernDrawSettings,
+  type StrokeAnchor,
   type VerticalSpace
 } from "./model";
 
@@ -105,6 +106,12 @@ interface NoteZoomAnchor {
   contentY: number;
 }
 
+interface ImportedBlankSpace {
+  anchor: StrokeAnchor;
+  startLine: number;
+  through: number;
+}
+
 interface TextInkEdit {
   document: InkDocument;
   strokes: IndexedInkStroke[];
@@ -131,6 +138,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private readonly strokeBottoms = new WeakMap<InkStroke, number>();
       private inkTail?: { doc: Text; space?: TrailingInkSpace };
       private importedPages = new Map<string, DOMRect>();
+      private importedBlankSpace?: { doc: Text; space?: ImportedBlankSpace };
       private readonly doubleTap: InkDoubleTap;
       private readonly palmRest: HTMLDivElement;
       private readonly context: CanvasRenderingContext2D;
@@ -516,6 +524,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const sourcePath = this.getSourcePath();
         this.endPinch();
         this.sourcePath = sourcePath;
+        this.importedBlankSpace = undefined;
         const preferences = sourcePath ? dependencies.noteViews.load(sourcePath) : {};
         this.noteLayout = preferences.layout ?? "center";
         this.alignScrollablePage = this.noteLayout === "left";
@@ -534,8 +543,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.noteLayout = dependencies.noteViews.initializeLayout(sourcePath, document.canvasLayout ?? "center");
         this.alignScrollablePage = this.noteLayout === "left";
         this.document = document;
+        this.importedBlankSpace = undefined;
         this.clearSelection();
         this.unsubscribeDocument = document.subscribe((persist) => {
+          this.importedBlankSpace = undefined;
           if (this.selectedFloatingImageIds.size) {
             const imageIds = new Set(document.floatingImages.map(({ id }) => id));
             for (const id of this.selectedFloatingImageIds) {
@@ -1181,7 +1192,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           return;
         }
 
-        const anchor = this.anchorAt(event);
+        const lineAnchor = this.anchorAt(event);
+        const importedAnchor = this.importedBlankLine(lineAnchor.pos)?.anchor;
+        const anchor = importedAnchor ? { ...importedAnchor, screenTop: this.anchorScreenTop(importedAnchor.pos) } : lineAnchor;
         const horizontalOrigin = this.horizontalOriginWorld();
         this.measureImportedPages();
         const page = Array.from(this.importedPages).find(([, bounds]) => (
@@ -1833,10 +1846,47 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         return { pos: line.from, lineText: line.text, screenTop: this.anchorScreenTop(line.from) };
       }
 
+      private importedBlankLine(position: number): ImportedBlankSpace | undefined {
+        const { doc } = this.view.state;
+        if (this.importedBlankSpace?.doc !== doc) {
+          this.importedBlankSpace = { doc };
+          const ink = this.document;
+          const anchor = ink?.strokes.find((stroke) => stroke.rendering)?.anchor
+            ?? ink?.floatingImages.find((image) => image.id.startsWith("import-image-"))?.anchor;
+          if (anchor) {
+            const start = doc.lineAt(Math.max(0, Math.min(doc.length, anchor.pos)));
+            let through = start.to;
+            for (let number = start.number + 1; number <= doc.lines; number++) {
+              const line = doc.line(number);
+              if (line.text.trim()) break;
+              through = line.to;
+            }
+            this.importedBlankSpace.space = {
+              anchor: { pos: start.from, lineText: start.text }, startLine: start.number, through
+            };
+          }
+        }
+        const space = this.importedBlankSpace.space;
+        return space && position > space.anchor.pos && position <= space.through ? space : undefined;
+      }
+
+      private anchorLineOffset(position: number): number {
+        const space = this.importedBlankLine(position);
+        if (!space) return noteLineOffset(this.view, position);
+        // CodeMirror re-estimates unmounted lines during zoom. The imported canvas's
+        // blank rows have a fixed line height, even when their DOM is offscreen.
+        const { contentDOM } = this.view;
+        const blankLine = contentDOM.querySelector(".cm-line:has(> br:only-child)");
+        const lineHeight = parseFloat(getComputedStyle(blankLine ?? contentDOM).lineHeight)
+          || this.view.defaultLineHeight / this.view.scaleY;
+        const rows = this.view.state.doc.lineAt(position).number - space.startLine;
+        return noteLineOffset(this.view, space.anchor.pos) + rows * lineHeight;
+      }
+
       private anchorScreenTop(position: number): number {
         const safePosition = Math.max(0, Math.min(this.view.state.doc.length, position));
         const contentTop = this.view.contentDOM.getBoundingClientRect().top;
-        return contentTop + (noteLineOffset(this.view, safePosition) + this.renderedVerticalSpaceAt(safePosition)) * this.noteZoom;
+        return contentTop + (this.anchorLineOffset(safePosition) + this.renderedVerticalSpaceAt(safePosition)) * this.noteZoom;
       }
 
       private isBelowTrailingInk(event: PointerEvent): boolean {
@@ -1869,7 +1919,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const last = doc.line(doc.lines);
         const lastBlock = this.view.lineBlockAt(last.from);
         const scale = this.view.scaleY;
-        const lastTop = lastBlock.top / scale + this.renderedVerticalSpaceAt(last.from);
+        const lastTop = this.anchorLineOffset(last.from) + this.renderedVerticalSpaceAt(last.from);
         const anchorTops = new Map<number, number>();
         let bottom = -Infinity;
         for (const stroke of strokes) {
@@ -1884,7 +1934,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           let anchorTop = anchorTops.get(stroke.anchor.pos);
           if (anchorTop === undefined) {
             const anchor = Math.max(0, Math.min(doc.length, stroke.anchor.pos));
-            anchorTop = this.view.lineBlockAt(anchor).top / scale + this.renderedVerticalSpaceAt(anchor);
+            anchorTop = this.anchorLineOffset(anchor) + this.renderedVerticalSpaceAt(anchor);
             anchorTops.set(stroke.anchor.pos, anchorTop);
           }
           bottom = Math.max(bottom, anchorTop + strokeBottom - lastTop);

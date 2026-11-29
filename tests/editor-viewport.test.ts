@@ -802,6 +802,72 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.ok(popover.left >= 0 && popover.top >= 0 && popover.right <= 340 && popover.bottom <= 220, JSON.stringify(popover));
     assert.equal(popover.focused, true);
     assert.equal(popover.swatchWidth, popover.swatchHeight);
+
+    await page.setViewportSize({ width: 800, height: 640 });
+    const importedNote = await page.evaluate(`(async () => {
+      const { view } = fixture;
+      const source = "\\n".repeat(7) + "![[crop.png]]" + "\\n".repeat(170);
+      fixture.openNote("Imported.md");
+      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: source } });
+      const settle = async () => {
+        for (let index = 0; index < 4; index++) await new Promise(resolve => requestAnimationFrame(resolve));
+      };
+      await settle();
+      const ink = fixture.notes.get("Imported.md");
+      const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+      const doc = view.state.doc;
+      const root = { pos: doc.line(8).from, lineText: doc.line(8).text };
+      const pen = { tool: "pen", width: 3, color: "#181818", opacity: 1, horizontalOrigin: 0,
+        points: [{ x: 250, y: 200, pressure: 0.5 }, { x: 275, y: 250, pressure: 0.5 }] };
+      const imported = { ...pen, id: "imported-stroke", rendering: "onenote", anchor: root };
+      const legacy = { ...pen, id: "legacy-pencil", stylus: true, anchor: { pos: doc.length, lineText: "" } };
+      ink.setCanvasLayout("left");
+      ink.commitState([imported, legacy], [{ id: "import-image-fixture", source: "crop.png", anchor: root,
+        occurrence: 0, x: 250, y: 200, width: 95 }]);
+      fixture.noteViews.saveLayout("Imported.md", "left");
+      surface.setActiveTool("pen");
+      surface.setZoom(0.32);
+      await settle();
+      view.scrollDOM.scrollTop = 3850;
+      await settle();
+      const viewport = view.scrollDOM.getBoundingClientRect();
+      const x = viewport.left + 240;
+      const y = viewport.top + 100;
+      for (const [type, dx, dy] of [["pointerdown", 0, 0], ["pointermove", 16, 9], ["pointerup", 22, 12]]) {
+        view.scrollDOM.dispatchEvent(new PointerEvent(type, { pointerType: "pen", pointerId: 46,
+          isPrimary: true, button: 0, buttons: type === "pointerup" ? 0 : 1, pressure: 0.5,
+          bubbles: true, cancelable: true, clientX: x + dx, clientY: y + dy }));
+      }
+      await settle();
+      const fresh = ink.strokes.at(-1);
+      const firstPoint = surface.toCanvasPoints(fresh)[0];
+      const positionError = Math.hypot(firstPoint.x + viewport.left - x, firstPoint.y + viewport.top - y);
+      const offsets = () => {
+        const zoom = fixture.zoom();
+        const base = surface.toCanvasPoints(imported)[0];
+        const view = surface.view;
+        const image = view.dom.querySelector(".modern-draw-floating-image img:not([hidden] *)").getBoundingClientRect();
+        const top = view.scrollDOM.getBoundingClientRect().top;
+        return [fresh, legacy].map(stroke => (surface.toCanvasPoints(stroke)[0].y - base.y) / zoom)
+          .concat((image.top - top - base.y) / zoom);
+      };
+      const baseline = offsets();
+      const samples = [];
+      for (const zoom of [0.24, 0.45, 0.6, 0.32]) {
+        surface.setZoom(zoom, x, y);
+        await settle();
+        samples.push({ zoom, offsets: offsets() });
+      }
+      return { freshLine: fresh.anchor.pos, importLine: root.pos, positionError, baseline, samples };
+    })()`) as { freshLine: number; importLine: number; positionError: number; baseline: number[];
+      samples: { zoom: number; offsets: number[] }[] };
+    assert.equal(importedNote.freshLine, importedNote.importLine);
+    assert.ok(importedNote.positionError < 2, JSON.stringify(importedNote));
+    assert.ok(Math.abs(importedNote.baseline[1] - 170 * 24) < 2, JSON.stringify(importedNote));
+    for (const sample of importedNote.samples) {
+      assert.ok(sample.offsets.every((offset, index) => Math.abs(offset - importedNote.baseline[index]) < 2),
+        JSON.stringify(importedNote));
+    }
   } finally {
     await browser.close();
   }
