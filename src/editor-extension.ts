@@ -127,6 +127,8 @@ interface TextInkEdit {
 const textInkEdit = StateEffect.define<TextInkEdit>();
 const INK_SCROLL_BUFFER = 160;
 const IOS_INK_SCROLL_BUFFER = 480;
+const INK_BITMAP_MAX_SIDE = 4096;
+const INK_BITMAP_MAX_PIXELS = 12_000_000;
 const SVG_NAMESPACE = "http://www.w3.org/2000/svg";
 const NOTE_EDIT_EVENTS = ["focusin", "click", "beforeinput", "paste", "cut", "drop"] as const;
 const NOTE_POINTER_CONTROLS = "button, a, .clickable-icon, .embed-action, .embed-actions, .image-resize-corner";
@@ -138,7 +140,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private readonly canvas: HTMLCanvasElement;
       private readonly inkSvg: SVGSVGElement;
       private readonly inkLayer: HTMLDivElement;
-      private readonly strokePaths = new WeakMap<InkStroke, { smoothing: number; path: InkPath }>();
+      private readonly strokePaths = new WeakMap<InkStroke, { smoothing: number; path: InkPath; bitmapPath?: Path2D }>();
       private readonly strokeElements = new Map<string, SVGGElement>();
       private readonly strokePointBounds = new WeakMap<InkStroke, Rectangle>();
       private readonly strokeHorizontalExtents = new WeakMap<InkStroke, { left: number; right: number }>();
@@ -2364,35 +2366,49 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         this.inkLayer.style.height = `${layerHeight}px`;
         const { scrollLeft, scrollTop } = scrollDOM;
 
-        // Keep nearby ink painted in scroll coordinates so the compositor can
-        // move it with the note even before the next main-thread render.
-        const buffer = (Platform.isIosApp ? IOS_INK_SCROLL_BUFFER : INK_SCROLL_BUFFER) / this.noteZoom;
+        const ios = Platform.isIosApp;
+        const zoom = this.noteZoom;
+        const dpr = this.view.dom.ownerDocument.defaultView?.devicePixelRatio || 1;
+        const viewportWidth = clientWidth * zoom;
+        const viewportHeight = clientHeight * zoom;
+        // Give the visible ink its full device resolution before reserving
+        // bitmap space for content just beyond the edges of the scroller.
+        const bitmapHeadroom = Math.min(
+          INK_BITMAP_MAX_SIDE / (Math.max(viewportWidth, viewportHeight) * dpr),
+          Math.sqrt(INK_BITMAP_MAX_PIXELS / (viewportWidth * viewportHeight)) / dpr
+        );
+        const padding = ios
+          ? Math.min(IOS_INK_SCROLL_BUFFER, Math.max(0, bitmapHeadroom - 1) * Math.min(viewportWidth, viewportHeight) / 2)
+          : INK_SCROLL_BUFFER;
+        const buffer = padding / zoom;
         // Keep the iOS buffer at the same document position through small pans,
         // so its stroke transforms and backing dimensions can be reused.
         const step = buffer / 2;
-        const left = Math.max(0, Platform.isIosApp ? Math.floor(scrollLeft / step) * step - step : scrollLeft - buffer);
-        const top = Math.max(0, Platform.isIosApp ? Math.floor(scrollTop / step) * step - step : scrollTop - buffer);
-        const right = Platform.isIosApp ? left + clientWidth + 2 * buffer : scrollLeft + clientWidth + buffer;
-        const bottom = Platform.isIosApp ? top + clientHeight + 2 * buffer : scrollTop + clientHeight + buffer;
+        const left = Math.max(0, ios && step ? Math.floor(scrollLeft / step) * step - step : scrollLeft - buffer);
+        const top = Math.max(0, ios && step ? Math.floor(scrollTop / step) * step - step : scrollTop - buffer);
+        const right = ios ? left + clientWidth + 2 * buffer : scrollLeft + clientWidth + buffer;
+        const bottom = ios ? top + clientHeight + 2 * buffer : scrollTop + clientHeight + buffer;
         const width = Math.max(1, Math.min(layerWidth, right) - left);
         const height = Math.max(1, Math.min(layerHeight, bottom) - top);
         this.canvas.style.left = `${left}px`;
         this.canvas.style.top = `${top}px`;
-        this.canvas.style.width = `${width}px`;
-        this.canvas.style.height = `${height}px`;
+        // Use a screen-sized canvas layer on iOS. The inverse CSS scale
+        // preserves its visible size inside the transformed native scroller.
+        this.canvas.style.width = `${ios ? width * zoom : width}px`;
+        this.canvas.style.height = `${ios ? height * zoom : height}px`;
 
         const rect = this.canvas.getBoundingClientRect();
         const screenWidth = Math.max(0.01, rect.width);
         const screenHeight = Math.max(0.01, rect.height);
-        this.inkSvg.style.left = this.canvas.style.left;
-        this.inkSvg.style.top = this.canvas.style.top;
-        // On iOS, size the vector layer in screen pixels and cancel the ancestor
-        // scale on its own backing layer, while leaving it inside native scrolling.
-        this.inkSvg.style.width = Platform.isIosApp ? `${screenWidth}px` : this.canvas.style.width;
-        this.inkSvg.style.height = Platform.isIosApp ? `${screenHeight}px` : this.canvas.style.height;
-        setSvgAttribute(this.inkSvg, "viewBox", `0 0 ${screenWidth} ${screenHeight}`);
-        const ratio = Math.min(window.devicePixelRatio || 1, 4096 / Math.max(screenWidth, screenHeight),
-          Math.sqrt(12_000_000 / (screenWidth * screenHeight)));
+        if (!ios) {
+          this.inkSvg.style.left = this.canvas.style.left;
+          this.inkSvg.style.top = this.canvas.style.top;
+          this.inkSvg.style.width = this.canvas.style.width;
+          this.inkSvg.style.height = this.canvas.style.height;
+          setSvgAttribute(this.inkSvg, "viewBox", `0 0 ${screenWidth} ${screenHeight}`);
+        }
+        const ratio = Math.min(dpr, INK_BITMAP_MAX_SIDE / Math.max(screenWidth, screenHeight),
+          Math.sqrt(INK_BITMAP_MAX_PIXELS / (screenWidth * screenHeight)));
         const pixelWidth = Math.max(1, Math.round(screenWidth * ratio));
         const pixelHeight = Math.max(1, Math.round(screenHeight * ratio));
         if (this.canvas.width !== pixelWidth || this.canvas.height !== pixelHeight) {
@@ -2644,6 +2660,26 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const { bounds, d, width } = entry.path;
         if (x + bounds.right * scale < buffer.left || y + bounds.bottom * scale < buffer.top
           || x + bounds.left * scale > buffer.right || y + bounds.top * scale > buffer.bottom) return next;
+        const color = inkDisplayColor(stroke, darkMode);
+        if (Platform.isIosApp) {
+          // Supply an antialiased, device-resolution texture to the iOS
+          // compositor instead of letting it rasterize a scaled SVG layer.
+          const geometry = entry.bitmapPath ??= new Path2D(d);
+          const context = this.context;
+          context.save();
+          context.translate(x, y);
+          context.scale(scale, scale);
+          context.lineCap = "round";
+          context.lineJoin = "round";
+          if (selectionColor) {
+            context.globalAlpha = 0.75;
+            this.paintInkPath(entry.path, geometry, selectionColor, (width ?? 0) + 4 / scale);
+          }
+          context.globalAlpha = stroke.opacity;
+          this.paintInkPath(entry.path, geometry, color, width);
+          context.restore();
+          return next;
+        }
         const document = this.inkSvg.ownerDocument;
         let group = this.strokeElements.get(stroke.id);
         if (!group) {
@@ -2654,7 +2690,6 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         }
         setSvgAttribute(group, "transform", `translate(${x - buffer.left} ${y - buffer.top}) scale(${scale})`);
         const path = group.lastElementChild!;
-        const color = inkDisplayColor(stroke, darkMode);
         setSvgAttribute(path, "d", d);
         setSvgAttribute(path, "fill", width === undefined ? color : "none");
         setSvgAttribute(path, "stroke", width === undefined ? "none" : color);
@@ -2673,6 +2708,23 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (group === next) return group.nextElementSibling;
         this.inkSvg.insertBefore(group, next);
         return next;
+      }
+
+      private paintInkPath(path: InkPath, geometry: Path2D, color: string, width?: number): void {
+        const context = this.context;
+        if (path.dot && width !== undefined) {
+          context.fillStyle = color;
+          context.beginPath();
+          context.arc(path.dot.x, path.dot.y, width / 2, 0, 2 * Math.PI);
+          context.fill();
+        } else if (width === undefined) {
+          context.fillStyle = color;
+          context.fill(geometry);
+        } else {
+          context.strokeStyle = color;
+          context.lineWidth = width;
+          context.stroke(geometry);
+        }
       }
 
       private drawSelection(bounds: Rectangle | null): void {

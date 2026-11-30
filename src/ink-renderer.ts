@@ -46,6 +46,7 @@ export interface InkPath {
   d: string;
   bounds: Rectangle;
   width?: number;
+  dot?: ScreenPoint;
 }
 
 export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete: boolean): InkPath | undefined {
@@ -87,7 +88,7 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
       include(end.x, end.y, radius);
       d += ` C ${ax} ${ay} ${bx} ${by} ${end.x} ${end.y}`;
     }
-    return { d, bounds, width: stroke.width };
+    return { d, bounds, width: stroke.width, dot: points.length === 1 ? first : undefined };
   }
   const outline = createStrokeOutline(stroke, stroke.points, 1, smoothing, complete);
   if (!outline.length) return;

@@ -25,6 +25,10 @@
 }
 
 .modern-draw-ios-transform > .modern-draw-ink-layer > .modern-draw-note-ink {
+  display: none;
+}
+
+.modern-draw-ios-transform > .modern-draw-ink-layer > .modern-draw-overlay {
   transform: scale(calc(1 / var(--modern-draw-note-zoom, 1))) translateZ(0);
   transform-origin: top left;
 }

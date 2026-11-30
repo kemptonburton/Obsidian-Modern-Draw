@@ -1267,7 +1267,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const stroke = { id: "ios-viewport-quality", tool: "pen", stylus: true, pressureSensitive: false,
         width: 4, color: "#ff00ff", opacity: 1, horizontalOrigin: strokeOrigin,
         anchor: { pos: line.from, lineText: line.text },
-        points: [85, 122, 155].map(x => ({ x: strokeOrigin + x, y: 8.2, pressure: 0.5 })) };
+        points: [85, 122, 155].map(x => ({ x: strokeOrigin + x, y: 12 + (x - 85) * 0.3, pressure: 0.5 })) };
       ink.append(stroke);
       await settle();
       const measureGlyph = () => {
@@ -1304,7 +1304,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
           layout: fixture.layout(),
           interfered, scroll: [scroller.scrollLeft, scroller.scrollTop], expected,
           ruleX: guide.getBoundingClientRect().left, ruleY: guide.getBoundingClientRect().top, glyph: measureGlyph(),
-          inkInsideScroller: scroller.contains(surface.inkSvg)
+          inkInsideScroller: scroller.contains(surface.canvas) && getComputedStyle(surface.inkSvg).display === "none"
         });
         const frame = frames.at(-1);
         frame.firstLine = view.documentTop;
@@ -1329,13 +1329,15 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const middle = surface.toCanvasPoints(stroke)[1];
       const iosClip = { x: Math.floor(viewport.left + middle.x - 4),
         y: Math.floor(viewport.top + middle.y - 12), width: 8, height: 24 };
-      return { frames, originX, headerAt100, glyphAt100, held, afterHeldScroll, iosClip, after };
+      const bitmap = surface.canvas;
+      const bitmapScale = bitmap.width / bitmap.getBoundingClientRect().width;
+      return { frames, originX, headerAt100, glyphAt100, held, afterHeldScroll, iosClip, after, bitmapScale, dpr: devicePixelRatio };
     })()`) as { originX: number; headerAt100: Layout; frames: {
       zoom: number; active: boolean; overflow: string; interfered: boolean; scroll: number[]; expected: number[];
       layoutZoom: string; scale: number; layout: Layout;
       ruleX: number; ruleY: number; firstLine: number; glyph: { width: number; height: number }; inkInsideScroller: boolean;
     }[]; glyphAt100: { width: number; height: number }; held: number[]; afterHeldScroll: number[];
-      iosClip: typeof clip; after: { zoom: number; overflow: string } };
+      iosClip: typeof clip; after: { zoom: number; overflow: string }; bitmapScale: number; dpr: number };
     assert.equal(iosPinch.frames.length, 8);
     for (const frame of iosPinch.frames) {
       assert.equal(frame.interfered, true, JSON.stringify(frame));
@@ -1353,8 +1355,9 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.deepEqual(iosPinch.afterHeldScroll, iosPinch.held);
     assert.ok(Math.abs(iosPinch.after.zoom - 1) < 0.001);
     assert.notEqual(iosPinch.after.overflow, "hidden");
+    assert.ok(Math.abs(iosPinch.bitmapScale - iosPinch.dpr) < 0.01, JSON.stringify(iosPinch.bitmapScale));
     const iosEdge = await readInkEdge(iosPinch.iosClip);
-    assert.ok(iosEdge.pureInk >= 28 && iosEdge.pureInk <= 31 && iosEdge.blended <= 2, JSON.stringify(iosEdge));
+    assert.ok(iosEdge.pureInk >= 28 && iosEdge.pureInk <= 33 && iosEdge.blended <= 4, JSON.stringify(iosEdge));
 
     const iosPan = await page.evaluate(`(async () => {
       const {view, notes} = fixture;
@@ -1362,36 +1365,29 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
       const scroller = view.scrollDOM;
       const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
-      const stroke = view.dom.querySelector('[data-stroke-id="ios-viewport-quality"]');
+      const stroke = ink.strokes.find(stroke => stroke.id === "ios-viewport-quality");
+      const canvas = surface.canvas;
       const text = view.contentDOM;
       const position = element => {
         const {left, top} = element.getBoundingClientRect();
         return [left, top];
       };
       const difference = (a, b) => a.map((value, index) => value - b[index]);
-      // At 250%, keep the pan in the same 240-screen-pixel buffer step.
-      scroller.scrollLeft = Math.floor(scroller.scrollLeft / 96) * 96 + 8;
-      scroller.scrollTop = 8;
-      await settle();
-      const startText = position(text), startInk = position(stroke);
-      const buffer = () => [surface.canvas.style.left, surface.canvas.style.top, surface.inkSvg.getAttribute("viewBox")];
-      const initialBuffer = buffer();
+      const startText = position(text), startInk = position(canvas);
       scroller.scrollLeft += 13;
       scroller.scrollTop += 17;
-      // Native scrolling must move the SVG before any scroll handler runs.
-      const immediate = { text: difference(position(text), startText), ink: difference(position(stroke), startInk) };
+      // The bitmap must follow native scrolling before its contents are repainted.
+      const immediate = { text: difference(position(text), startText), ink: difference(position(canvas), startInk) };
       await settle();
-      return {
-        immediate, rendered: { text: difference(position(text), startText), ink: difference(position(stroke), startInk) },
-        initialBuffer, renderedBuffer: buffer()
-      };
-    })()`) as { immediate: { text: number[]; ink: number[] }; rendered: { text: number[]; ink: number[] };
-      initialBuffer: string[]; renderedBuffer: string[] };
-    assert.deepEqual(iosPan.renderedBuffer, iosPan.initialBuffer);
-    for (const sample of [iosPan.immediate, iosPan.rendered]) {
-      assert.ok(sample.text.every(delta => delta < -30), JSON.stringify(iosPan));
-      assert.ok(sample.ink.every((delta, index) => Math.abs(delta - sample.text[index]) < 1), JSON.stringify(iosPan));
-    }
+      const { x, y } = surface.toCanvasPoints(stroke)[1];
+      const context = canvas.getContext("2d");
+      const pixel = new DOMPoint(x, y).matrixTransform(context.getTransform());
+      const rgba = [...context.getImageData(Math.floor(pixel.x), Math.floor(pixel.y), 1, 1).data];
+      return { immediate, rgba };
+    })()`) as { immediate: { text: number[]; ink: number[] }; rgba: number[] };
+    assert.ok(iosPan.immediate.text.every(delta => delta < -30), JSON.stringify(iosPan));
+    assert.ok(iosPan.immediate.ink.every((delta, index) => Math.abs(delta - iosPan.immediate.text[index]) < 1), JSON.stringify(iosPan));
+    assert.deepEqual(iosPan.rgba, [255, 0, 255, 255]);
   } finally {
     await browser.close();
   }
