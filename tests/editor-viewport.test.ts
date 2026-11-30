@@ -248,17 +248,18 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     type Bounds = { left: number; top: number; width: number; height: number };
     type Layout = Record<"viewport" | "toolbar" | "title" | "properties" | "text" | "propertyIcon" | "propertyLabel", Bounds>;
     const headerAt100 = await page.evaluate<Layout>("fixture.layout()");
-    const checkHeaderSize = (layout: Layout) => {
+    const checkHeaderSize = (layout: Layout, zoom: number, baseline = headerAt100) => {
       for (const key of ["title", "properties", "propertyIcon", "propertyLabel"] as const) {
         for (const dimension of ["width", "height"] as const) {
-          assert.ok(Math.abs(layout[key][dimension] - headerAt100[key][dimension]) < 1,
-            JSON.stringify({ key, dimension, actual: layout[key], expected: headerAt100[key] }));
+          const expected = baseline[key][dimension] * zoom;
+          assert.ok(Math.abs(layout[key][dimension] - expected) < 1.5,
+            JSON.stringify({ key, dimension, actual: layout[key][dimension], expected }));
         }
       }
       for (const [above, below] of [["title", "properties"], ["properties", "text"]] as const) {
-        const gapAt100 = headerAt100[below].top - (headerAt100[above].top + headerAt100[above].height);
+        const gapAt100 = baseline[below].top - (baseline[above].top + baseline[above].height);
         const gap = layout[below].top - (layout[above].top + layout[above].height);
-        assert.ok(Math.abs(gap - gapAt100) < 1, JSON.stringify({ above, below, gapAt100, gap }));
+        assert.ok(Math.abs(gap - gapAt100 * zoom) < 1.5, JSON.stringify({ above, below, gapAt100, gap, zoom }));
       }
     };
 
@@ -336,7 +337,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       await page.waitForFunction(`fixture.view.scaleY > ${zoom - 0.01} && fixture.view.scaleY < ${zoom + 0.01}`);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       await checkRegistration(zoom);
-      checkHeaderSize(await page.evaluate<Layout>("fixture.layout()"));
+      checkHeaderSize(await page.evaluate<Layout>("fixture.layout()"), zoom);
       assert.ok(Math.abs(await page.evaluate<number>("fixture.layout().text.left") - centeredX) < 1.5);
       const settled = await page.evaluate<typeof initial & { inkY: number }>("fixture.location()");
       assert.ok(Math.abs(settled.textY - initial.textY) < 3, JSON.stringify({ initial, settled }));
@@ -385,7 +386,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await checkRegistration(0.36);
     const zoomed = await page.evaluate<Layout>("fixture.layout()");
-    checkHeaderSize(zoomed);
+    checkHeaderSize(zoomed, 0.36);
     for (const key of ["viewport", "toolbar"] as const) {
       for (const dimension of ["left", "top", "width", "height"] as const) {
         assert.ok(Math.abs(zoomed[key][dimension] - layout[key][dimension]) < 1, JSON.stringify(zoomed[key]));
@@ -1238,11 +1239,13 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     for (const sample of zoomChrome) {
       assert.equal(sample.scroll, 0, JSON.stringify(sample));
       for (const element of ["title", "properties"] as const) {
-        for (const dimension of ["left", "top", "width", "height"] as const) {
-          assert.ok(Math.abs(sample[element][dimension] - baseline[element][dimension]) < 2.5,
+        for (const dimension of ["width", "height"] as const) {
+          assert.ok(Math.abs(sample[element][dimension] - baseline[element][dimension] * sample.zoom) < 2.5,
             JSON.stringify({ element, dimension, baseline, sample }));
         }
+        assert.ok(Math.abs(sample[element].left - baseline[element].left) < 2.5, JSON.stringify(sample));
       }
+      assert.ok(Math.abs(sample.title.top - baseline.title.top) < 2.5, JSON.stringify(sample));
       assert.ok(Math.abs(sample.verticalBar - baseline.verticalBar) < 0.2
         && Math.abs(sample.horizontalBar - baseline.horizontalBar) < 0.2
         && Math.abs(sample.thumbBorder - baseline.thumbBorder) < 1, JSON.stringify(sample));
@@ -1256,7 +1259,6 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const guide = view.dom.querySelector(".modern-draw-margin-guide");
       const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       platform.isIosApp = true;
-      for (const header of surface.headerElements()) surface.measureIosHeader(header);
       scroller.scrollTop = 0;
       scroller.scrollLeft = surface.workspaceSideRoom - 100;
       await settle();
@@ -1275,7 +1277,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const glyphAt100 = measureGlyph();
       const bounds = scroller.getBoundingClientRect();
       const originX = guide.getBoundingClientRect().left;
-      const titleTop = fixture.layout().title.top;
+      const headerAt100 = fixture.layout();
       const contacts = (spread, offset = 0) => [-1, 1].map((side, index) => ({
         identifier: index + 90, clientX: bounds.left + 290 + side * spread + offset,
         clientY: bounds.top + 110 + offset / 2, target: scroller
@@ -1299,10 +1301,10 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         frames.push({
           zoom: surface.noteZoom, active: Boolean(surface.pinchZoom), overflow: style.overflowY,
           layoutZoom: style.zoom, scale: new DOMMatrixReadOnly(style.transform === "none" ? undefined : style.transform).d,
-          titleTop: fixture.layout().title.top,
+          layout: fixture.layout(),
           interfered, scroll: [scroller.scrollLeft, scroller.scrollTop], expected,
           ruleX: guide.getBoundingClientRect().left, ruleY: guide.getBoundingClientRect().top, glyph: measureGlyph(),
-          inkOutsideScroller: Boolean(view.dom.querySelector(":scope > .modern-draw-ios-ink-viewport .modern-draw-note-ink"))
+          inkInsideScroller: scroller.contains(surface.inkSvg)
         });
         const frame = frames.at(-1);
         frame.firstLine = view.documentTop;
@@ -1327,21 +1329,22 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const middle = surface.toCanvasPoints(stroke)[1];
       const iosClip = { x: Math.floor(viewport.left + middle.x - 4),
         y: Math.floor(viewport.top + middle.y - 12), width: 8, height: 24 };
-      return { frames, originX, titleTop, glyphAt100, held, afterHeldScroll, iosClip, after };
-    })()`) as { originX: number; titleTop: number; frames: {
+      return { frames, originX, headerAt100, glyphAt100, held, afterHeldScroll, iosClip, after };
+    })()`) as { originX: number; headerAt100: Layout; frames: {
       zoom: number; active: boolean; overflow: string; interfered: boolean; scroll: number[]; expected: number[];
-      layoutZoom: string; scale: number; titleTop: number;
-      ruleX: number; ruleY: number; firstLine: number; glyph: { width: number; height: number }; inkOutsideScroller: boolean;
+      layoutZoom: string; scale: number; layout: Layout;
+      ruleX: number; ruleY: number; firstLine: number; glyph: { width: number; height: number }; inkInsideScroller: boolean;
     }[]; glyphAt100: { width: number; height: number }; held: number[]; afterHeldScroll: number[];
       iosClip: typeof clip; after: { zoom: number; overflow: string } };
     assert.equal(iosPinch.frames.length, 8);
     for (const frame of iosPinch.frames) {
       assert.equal(frame.interfered, true, JSON.stringify(frame));
       assert.deepEqual(frame.scroll, frame.expected);
-      assert.equal(frame.inkOutsideScroller, true);
+      assert.equal(frame.inkInsideScroller, true);
       assert.equal(frame.layoutZoom, "1");
       assert.ok(Math.abs(frame.scale - frame.zoom) < 0.005);
-      assert.ok(Math.abs(frame.titleTop - iosPinch.titleTop) < 2.5, JSON.stringify(frame));
+      assert.ok(Math.abs(frame.layout.title.top - iosPinch.headerAt100.title.top) < 2.5, JSON.stringify(frame));
+      checkHeaderSize(frame.layout, frame.zoom, iosPinch.headerAt100);
       assert.ok(Math.abs(frame.glyph.width / iosPinch.glyphAt100.width - frame.zoom) < 0.05, JSON.stringify(frame));
       if (frame.active) assert.equal(frame.overflow, "hidden");
       assert.ok(Math.abs(frame.ruleX - iosPinch.originX) < 3
@@ -1366,24 +1369,17 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         return [left, top];
       };
       const difference = (a, b) => a.map((value, index) => value - b[index]);
-      // At 250%, keep all the small pans in the same 80-screen-pixel buffer step.
-      scroller.scrollLeft = Math.floor(scroller.scrollLeft / 32) * 32 + 8;
+      // At 250%, keep the pan in the same 240-screen-pixel buffer step.
+      scroller.scrollLeft = Math.floor(scroller.scrollLeft / 96) * 96 + 8;
       scroller.scrollTop = 8;
       await settle();
       const startText = position(text), startInk = position(stroke);
       const buffer = () => [surface.canvas.style.left, surface.canvas.style.top, surface.inkSvg.getAttribute("viewBox")];
       const initialBuffer = buffer();
-      const readCanvasRect = surface.canvas.getBoundingClientRect;
-      surface.canvas.getBoundingClientRect = () => { throw new Error("Scroll handler measured the ink buffer"); };
-      let immediate;
-      try {
-        scroller.scrollLeft += 13;
-        scroller.scrollTop += 17;
-        scroller.dispatchEvent(new Event("scroll"));
-        immediate = { text: difference(position(text), startText), ink: difference(position(stroke), startInk) };
-      } finally {
-        surface.canvas.getBoundingClientRect = readCanvasRect;
-      }
+      scroller.scrollLeft += 13;
+      scroller.scrollTop += 17;
+      // Native scrolling must move the SVG before any scroll handler runs.
+      const immediate = { text: difference(position(text), startText), ink: difference(position(stroke), startInk) };
       await settle();
       return {
         immediate, rendered: { text: difference(position(text), startText), ink: difference(position(stroke), startInk) },

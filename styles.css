@@ -24,15 +24,9 @@
   stroke-linejoin: round;
 }
 
-.modern-draw-ios-ink-viewport {
-  position: absolute;
-  overflow: hidden;
-  z-index: 20;
-  pointer-events: none;
-}
-
-.modern-draw-ios-ink-viewport > .modern-draw-note-ink {
-  will-change: translate;
+.modern-draw-ios-transform > .modern-draw-ink-layer > .modern-draw-note-ink {
+  transform: scale(calc(1 / var(--modern-draw-note-zoom, 1))) translateZ(0);
+  transform-origin: top left;
 }
 
 .cm-scroller:has(> .modern-draw-ink-layer.modern-draw-pen-only) { --modern-draw-image-touch-action: pan-x pan-y; }
@@ -166,24 +160,6 @@
     calc(var(--modern-draw-scrollbar-right) / var(--modern-draw-note-zoom))
     calc(var(--modern-draw-scrollbar-bottom) / var(--modern-draw-note-zoom))
     calc(var(--modern-draw-scrollbar-left) / var(--modern-draw-note-zoom));
-}
-
-.cm-scroller.modern-draw-zoomed > .cm-sizer > .modern-draw-note-header {
-  box-sizing: border-box;
-  width: calc(100% / var(--modern-draw-note-zoom));
-  zoom: calc(1 / var(--modern-draw-note-zoom));
-}
-
-.cm-scroller.modern-draw-zoomed.modern-draw-ios-transform > .cm-sizer > .modern-draw-note-header {
-  zoom: 1;
-  width: 100%;
-  scale: calc(1 / var(--modern-draw-note-zoom));
-  transform-origin: top left;
-  margin-block-start: calc(var(--modern-draw-header-margin-start, 0px) / var(--modern-draw-note-zoom));
-  margin-block-end: calc((var(--modern-draw-header-height, 0px) + var(--modern-draw-header-margin-end, 0px))
-    / var(--modern-draw-note-zoom) - var(--modern-draw-header-height, 0px));
-  margin-inline-start: calc(var(--modern-draw-header-margin-left, 0px) / var(--modern-draw-note-zoom));
-  margin-inline-end: calc(var(--modern-draw-header-margin-right, 0px) / var(--modern-draw-note-zoom));
 }
 
 /* Keep the same line breaks as the note surface scales. */
