@@ -1,6 +1,6 @@
 import { getStroke } from "perfect-freehand";
 import { simplifyPoints, STYLUS_SAMPLE_DISTANCE, type Rectangle, type ScreenPoint } from "./geometry";
-import type { InkStroke } from "./model";
+import type { InkPoint, InkStroke } from "./model";
 
 /** Imported neutral ink follows the viewing theme while keeping its source color. */
 export function inkDisplayColor(stroke: InkStroke, darkMode: boolean): string {
@@ -68,18 +68,30 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
   const points = smoothStylusSamples(simplifyPoints(stroke.points, STYLUS_SAMPLE_DISTANCE), 1, stroke.width, smoothing);
   const first = points[0];
   const radius = stroke.width / 2;
-  if (stroke.tool === "highlighter" || stroke.pressureSensitive === false
-    || points.every(({ pressure }) => pressure === 0.5)) {
+  const stylus = stroke.stylus ?? stroke.pressureSensitive === false;
+  const constantWidth = stroke.tool === "highlighter" || stroke.pressureSensitive === false
+    || points.every(({ pressure }) => pressure === 0.5);
+  const corners = stylus ? fitNoteCorners(points, smoothing, Math.min(2.5, stroke.width * 0.7)) : [];
+  if (constantWidth) {
+    // The fitted curve stays within the bounds of its neighboring samples.
     for (const { x, y } of points) include(x, y, radius);
     const dot = points.every(({ x, y }) => x === first.x && y === first.y) ? first : undefined;
-    const line = dot ? " h 0" : points.slice(1).map(({ x, y }) => ` L ${x} ${y}`).join("");
+    const line = dot ? " h 0" : points.slice(1).map(({ x, y }, index) => {
+      const corner = corners[index + 1];
+      return corner
+        ? ` L ${corner.start.x} ${corner.start.y} Q ${x} ${y} ${corner.end.x} ${corner.end.y}`
+        : ` L ${x} ${y}`;
+    }).join("");
     return { d: `M ${first.x} ${first.y}${line}`, bounds, width: stroke.width, dot };
   }
 
   // Join round brush stamps with solid strips. The subpaths use the same
   // winding so retracing a line cannot cut holes in the fill.
   let d = "";
-  const brush = points.map(({ x, y, pressure }) => {
+  const brush = points.flatMap((point, index) => {
+    const corner = corners[index];
+    return corner ? sampleNoteCorner(corner.start, point, corner.end) : [point];
+  }).map(({ x, y, pressure }) => {
     const force = Math.max(0, Math.min(1, pressure));
     const r = radius * (1 + 0.68 * (2 * force - 1));
     include(x, y, r);
@@ -96,6 +108,47 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
       + `L ${b.x + nx * b.r} ${b.y + ny * b.r} L ${a.x + nx * a.r} ${a.y + ny * a.r} Z `;
   }
   return { d: d.trimEnd(), bounds };
+}
+
+function interpolateInkPoint(a: InkPoint, b: InkPoint, amount: number): InkPoint {
+  return {
+    x: a.x + (b.x - a.x) * amount,
+    y: a.y + (b.y - a.y) * amount,
+    pressure: a.pressure + (b.pressure - a.pressure) * amount
+  };
+}
+
+function fitNoteCorners(points: readonly InkPoint[], smoothing: number, maxReach: number) {
+  return points.map((point, index) => {
+    const before = points[index - 1];
+    const after = points[index + 1];
+    if (!before || !after || !smoothing) return;
+    const dx = point.x - before.x, dy = point.y - before.y;
+    const ex = after.x - point.x, ey = after.y - point.y;
+    const incoming = Math.hypot(dx, dy);
+    const outgoing = Math.hypot(ex, ey);
+    if (!incoming || !outgoing) return;
+    // Leave tight corners and reversals in the original place. Broad turns
+    // get a short quadratic tangent to both straight segments.
+    const alignment = (dx * ex + dy * ey) / (incoming * outgoing);
+    if (alignment < 0 || alignment > 0.9995) return;
+    const reach = Math.min(maxReach, Math.min(incoming, outgoing) * smoothing * 0.4);
+    return {
+      start: interpolateInkPoint(point, before, reach / incoming),
+      end: interpolateInkPoint(point, after, reach / outgoing)
+    };
+  });
+}
+
+function sampleNoteCorner(start: InkPoint, control: InkPoint, end: InkPoint): InkPoint[] {
+  // Sample the same curve finely enough that the pressure brush's connecting
+  // strips approximate it within a fraction of a pixel at maximum note zoom.
+  const bend = Math.hypot(start.x - 2 * control.x + end.x, start.y - 2 * control.y + end.y) / 4;
+  const steps = Math.max(2, Math.ceil(Math.sqrt(bend / 0.045)));
+  return Array.from({ length: steps + 1 }, (_, index) => {
+    const t = index / steps;
+    return interpolateInkPoint(interpolateInkPoint(start, control, t), interpolateInkPoint(control, end, t), t);
+  });
 }
 
 function smoothStylusSamples(samples: InkStroke["points"], zoom: number, width: number, smoothing: number): InkStroke["points"] {

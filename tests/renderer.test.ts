@@ -82,7 +82,7 @@ test("live Pencil ink uses the same path as the saved stroke", () => {
   const live: InkStroke = {
     id: "live", tool: "pen", color: "#07599c", width: 3, opacity: 1,
     anchor: { pos: 0, lineText: "" }, stylus: true,
-    points: [[0, 0], [0, 0], [0.17, 0.12], [2, 1], [2, 1], [4, 3], [4.03, 3], [8, 7]]
+    points: [[0, 0], [0, 0], [0.17, 0.12], [4, 0], [4, 0], [8, 2], [8.03, 2], [10, 6]]
       .map(([x, y], index) => ({ x, y, pressure: 0.3 + index * 0.08 }))
   };
   const saved = { ...live, points: simplifyPoints(live.points, STYLUS_SAMPLE_DISTANCE) };
@@ -90,5 +90,14 @@ test("live Pencil ink uses the same path as the saved stroke", () => {
     const preview = createNoteInkPath({ ...live, pressureSensitive }, 0.72, false);
     const finished = createNoteInkPath({ ...saved, pressureSensitive }, 0.72, true);
     assert.deepEqual(preview, finished);
+    if (!pressureSensitive) {
+      assert.match(preview!.d, /^M 0 0 L .* Q .* L 10 6$/);
+      assert.doesNotMatch(createNoteInkPath({ ...live, pressureSensitive }, 0, false)!.d, / Q /);
+    }
   }
+  const retraced = {
+    ...live, pressureSensitive: false,
+    points: [0, 10, 0].map(x => ({ x, y: 0, pressure: 0.5 }))
+  };
+  assert.match(createNoteInkPath(retraced, 1, false)!.d, /^M 0 0 L [\d.]+ 0 L 0 0$/);
 });

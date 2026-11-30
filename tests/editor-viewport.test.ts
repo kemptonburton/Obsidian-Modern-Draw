@@ -1402,6 +1402,61 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     for (const [, green, , alpha] of iosPan.retrace) {
       assert.ok(green >= 168 && green <= 172 && Math.abs(alpha - 128) <= 1, JSON.stringify(iosPan.retrace));
     }
+    const livePencil = await page.evaluate(`(async () => {
+      const {view, notes, controller} = fixture;
+      const ink = notes.get("Synced Note.md");
+      const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+      const target = view.scrollDOM;
+      const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      surface.setActiveTool("pen");
+      await settle();
+      const context = surface.canvas.getContext("2d");
+      const viewport = target.getBoundingClientRect();
+      const path = [[310, 290], [326, 290], [343, 297], [353, 312], [357, 329]];
+      const readInk = () => {
+        const matrix = context.getTransform();
+        const start = new DOMPoint(299, 279).matrixTransform(matrix);
+        const end = new DOMPoint(370, 342).matrixTransform(matrix);
+        return context.getImageData(Math.floor(start.x), Math.floor(start.y),
+          Math.ceil(end.x - start.x), Math.ceil(end.y - start.y)).data;
+      };
+      let pointerId = 110;
+      const paint = (type, [x, y], pressure) => {
+        target.dispatchEvent(new PointerEvent(type, {
+          bubbles: true, cancelable: true, isPrimary: true, button: 0,
+          buttons: type === "pointerup" ? 0 : 1, pointerId, pointerType: "pen",
+          clientX: viewport.left + x, clientY: viewport.top + y, pressure
+        }));
+      };
+      const results = [];
+      for (const pressureEnabled of [false, true]) {
+        controller.updateSettings({...controller.settings, stylusPressure: pressureEnabled});
+        await settle();
+        const before = readInk();
+        const count = ink.strokes.length;
+        for (let index = 0; index < path.length; index++) {
+          paint(index ? "pointermove" : "pointerdown", path[index], 0.2 + index * 0.15);
+          await settle();
+        }
+        const preview = readInk();
+        const active = Boolean(surface.activeStroke);
+        paint("pointerup", path.at(-1), 0);
+        await settle();
+        const saved = readInk();
+        results.push({
+          active, count: ink.strokes.length - count,
+          visibleWhileDrawing: preview.some((value, index) => value !== before[index]),
+          samePixels: saved.every((value, index) => value === preview[index])
+        });
+        ink.eraseStrokes(new Set([ink.strokes.at(-1).id]));
+        await settle();
+        pointerId++;
+      }
+      return results;
+    })()`);
+    assert.deepEqual(livePencil, Array(2).fill({
+      active: true, count: 1, visibleWhileDrawing: true, samePixels: true
+    }));
   } finally {
     await browser.close();
   }
