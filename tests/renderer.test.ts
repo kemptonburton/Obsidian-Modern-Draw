@@ -55,7 +55,7 @@ test("constant-width stylus ink keeps its outline across pressure changes and sa
   assert.deepEqual(outline(saved.strokes[0]), outline(stroke));
   const path = createNoteInkPath(stroke, 0.72, true);
   assert.equal(path?.width, 3);
-  assert.match(path!.d, / C /);
+  assert.match(path!.d, / L /);
   assert.deepEqual(createNoteInkPath(flat, 0.72, false), path);
   assert.deepEqual(createNoteInkPath(saved.strokes[0], 0.72, true), path);
   const pressurePath = createNoteInkPath({ ...stroke, pressureSensitive: undefined }, 0.72, true);
@@ -78,7 +78,7 @@ test("stylus rendering reduces the effect of stair-stepped input on a narrow str
   assert.equal(edgeError(), edgeError(true));
 });
 
-test("live Pencil ink uses the same contour as the saved stroke", () => {
+test("live Pencil ink uses the same path as the saved stroke", () => {
   const live: InkStroke = {
     id: "live", tool: "pen", color: "#07599c", width: 3, opacity: 1,
     anchor: { pos: 0, lineText: "" }, stylus: true,
@@ -87,8 +87,8 @@ test("live Pencil ink uses the same contour as the saved stroke", () => {
   };
   const saved = { ...live, points: simplifyPoints(live.points, STYLUS_SAMPLE_DISTANCE) };
   for (const pressureSensitive of [true, false]) {
-    const preview = createStrokeOutline({ ...live, pressureSensitive }, live.points, 1, 0.72, false);
-    const finished = createStrokeOutline({ ...saved, pressureSensitive }, saved.points, 1, 0.72, true);
+    const preview = createNoteInkPath({ ...live, pressureSensitive }, 0.72, false);
+    const finished = createNoteInkPath({ ...saved, pressureSensitive }, 0.72, true);
     assert.deepEqual(preview, finished);
   }
 });

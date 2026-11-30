@@ -58,42 +58,44 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
     bounds.right = Math.max(bounds.right, x + radius);
     bounds.bottom = Math.max(bounds.bottom, y + radius);
   };
-  if (stroke.tool === "pen" && !stroke.rendering && stroke.stylus !== false && stroke.pressureSensitive === false) {
-    const points = smoothStylusSamples(simplifyPoints(stroke.points, STYLUS_SAMPLE_DISTANCE), 1, stroke.width, smoothing);
-    const radius = stroke.width / 2;
-    const first = points[0];
-    include(first.x, first.y, radius);
-    let d = `M ${first.x} ${first.y}`;
-    if (points.length === 1) d += " h 0";
-
-    // Keep the handles short near closely spaced samples, where a long handle could overshoot a turn.
-    const tangents = points.map((point, index) => {
-      const before = points[index - 1] ?? point;
-      const after = points[index + 1] ?? point;
-      const incoming = Math.hypot(point.x - before.x, point.y - before.y);
-      const outgoing = Math.hypot(after.x - point.x, after.y - point.y);
-      const distance = Math.min(incoming || outgoing, outgoing || incoming) * smoothing / 3;
-      const length = Math.hypot(after.x - before.x, after.y - before.y) || 1;
-      return { x: (after.x - before.x) * distance / length, y: (after.y - before.y) * distance / length };
-    });
-    for (let index = 1; index < points.length; index++) {
-      const start = points[index - 1];
-      const end = points[index];
-      const ax = start.x + tangents[index - 1].x;
-      const ay = start.y + tangents[index - 1].y;
-      const bx = end.x - tangents[index].x;
-      const by = end.y - tangents[index].y;
-      include(ax, ay, radius);
-      include(bx, by, radius);
-      include(end.x, end.y, radius);
-      d += ` C ${ax} ${ay} ${bx} ${by} ${end.x} ${end.y}`;
-    }
-    return { d, bounds, width: stroke.width, dot: points.length === 1 ? first : undefined };
+  if (stroke.rendering || stroke.simulatePressure) {
+    const outline = createStrokeOutline(stroke, stroke.points, 1, smoothing, complete);
+    if (!outline.length) return;
+    for (const [x, y] of outline) include(x, y);
+    return { d: outlineToSvgPath(outline), bounds };
   }
-  const outline = createStrokeOutline(stroke, stroke.points, 1, smoothing, complete);
-  if (!outline.length) return;
-  for (const [x, y] of outline) include(x, y);
-  return { d: outlineToSvgPath(outline), bounds };
+
+  const points = smoothStylusSamples(simplifyPoints(stroke.points, STYLUS_SAMPLE_DISTANCE), 1, stroke.width, smoothing);
+  const first = points[0];
+  const radius = stroke.width / 2;
+  if (stroke.tool === "highlighter" || stroke.pressureSensitive === false
+    || points.every(({ pressure }) => pressure === 0.5)) {
+    for (const { x, y } of points) include(x, y, radius);
+    const dot = points.every(({ x, y }) => x === first.x && y === first.y) ? first : undefined;
+    const line = dot ? " h 0" : points.slice(1).map(({ x, y }) => ` L ${x} ${y}`).join("");
+    return { d: `M ${first.x} ${first.y}${line}`, bounds, width: stroke.width, dot };
+  }
+
+  // Join round brush stamps with solid strips. The subpaths use the same
+  // winding so retracing a line cannot cut holes in the fill.
+  let d = "";
+  const brush = points.map(({ x, y, pressure }) => {
+    const force = Math.max(0, Math.min(1, pressure));
+    const r = radius * (1 + 0.68 * (2 * force - 1));
+    include(x, y, r);
+    d += `M ${x + r} ${y} A ${r} ${r} 0 1 1 ${x - r} ${y} A ${r} ${r} 0 1 1 ${x + r} ${y} Z `;
+    return { x, y, r };
+  });
+  for (let i = 1; i < brush.length; i++) {
+    const a = brush[i - 1], b = brush[i];
+    const dx = b.x - a.x, dy = b.y - a.y;
+    const length = Math.hypot(dx, dy);
+    if (length === 0) continue;
+    const nx = -dy / length, ny = dx / length;
+    d += `M ${a.x - nx * a.r} ${a.y - ny * a.r} L ${b.x - nx * b.r} ${b.y - ny * b.r} `
+      + `L ${b.x + nx * b.r} ${b.y + ny * b.r} L ${a.x + nx * a.r} ${a.y + ny * a.r} Z `;
+  }
+  return { d: d.trimEnd(), bounds };
 }
 
 function smoothStylusSamples(samples: InkStroke["points"], zoom: number, width: number, smoothing: number): InkStroke["points"] {

@@ -1381,13 +1381,27 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       await settle();
       const { x, y } = surface.toCanvasPoints(stroke)[1];
       const context = canvas.getContext("2d");
-      const pixel = new DOMPoint(x, y).matrixTransform(context.getTransform());
-      const rgba = [...context.getImageData(Math.floor(pixel.x), Math.floor(pixel.y), 1, 1).data];
-      return { immediate, rgba };
-    })()`) as { immediate: { text: number[]; ink: number[] }; rgba: number[] };
+      const sample = (x, y) => {
+        const pixel = new DOMPoint(x, y).matrixTransform(context.getTransform());
+        return [...context.getImageData(Math.floor(pixel.x), Math.floor(pixel.y), 1, 1).data];
+      };
+      const rgba = sample(x, y);
+      const pressureStroke = { ...stroke, id: "ios-retraced-pressure", width: 8,
+        opacity: 0.5, color: "#00aa32", pressureSensitive: true,
+        points: [[0, 55, 0.15], [25, 55, 0.9], [55, 55, 0.2], [25, 55, 0.65], [8, 72, 0.4]]
+          .map(([x, y, pressure]) => ({ x: stroke.points[0].x + x, y, pressure })) };
+      ink.append(pressureStroke);
+      await settle();
+      const [first, , turn] = surface.toCanvasPoints(pressureStroke);
+      const retrace = Array.from({ length: 30 }, (_, i) => sample(first.x + (turn.x - first.x) * i / 29, first.y));
+      return { immediate, rgba, retrace };
+    })()`) as { immediate: { text: number[]; ink: number[] }; rgba: number[]; retrace: number[][] };
     assert.ok(iosPan.immediate.text.every(delta => delta < -30), JSON.stringify(iosPan));
     assert.ok(iosPan.immediate.ink.every((delta, index) => Math.abs(delta - iosPan.immediate.text[index]) < 1), JSON.stringify(iosPan));
     assert.deepEqual(iosPan.rgba, [255, 0, 255, 255]);
+    for (const [, green, , alpha] of iosPan.retrace) {
+      assert.ok(green >= 168 && green <= 172 && Math.abs(alpha - 128) <= 1, JSON.stringify(iosPan.retrace));
+    }
   } finally {
     await browser.close();
   }
