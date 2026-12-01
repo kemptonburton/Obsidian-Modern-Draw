@@ -1362,7 +1362,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.ok(iosEdge.pureInk >= 28 && iosEdge.pureInk <= 33 && iosEdge.blended <= 4, JSON.stringify(iosEdge));
 
     const iosPan = await page.evaluate(`(async () => {
-      const {view, notes} = fixture;
+      const {view, notes, controller} = fixture;
       const ink = notes.get("Synced Note.md");
       const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
       const scroller = view.scrollDOM;
@@ -1388,6 +1388,9 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         return [...context.getImageData(Math.floor(pixel.x), Math.floor(pixel.y), 1, 1).data];
       };
       const rgba = sample(x, y);
+      // Exercise the optional Modern Draw renderer's jitter and retrace handling.
+      const settings = controller.settings;
+      controller.updateSettings({...settings, excalidrawPencil: false});
       const pressureStroke = { ...stroke, id: "ios-retraced-pressure", width: 8,
         opacity: 0.5, color: "#00aa32", pressureSensitive: true,
         points: [[0, 55, 0.15], [25, 55, 0.9], [55, 55, 0.2], [25, 55, 0.65], [8, 72, 0.4]]
@@ -1429,6 +1432,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         return moment / opacity / matrix.d;
       });
       const wobble = Math.max(...midpoints) - Math.min(...midpoints);
+      controller.updateSettings(settings);
       return { immediate, rgba, retrace, wobble };
     })()`) as { immediate: { text: number[]; ink: number[] }; rgba: number[]; retrace: number[][]; wobble: number };
     assert.ok(iosPan.immediate.text.every(delta => delta < -30), JSON.stringify(iosPan));
@@ -1465,6 +1469,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         }));
       };
       const results = [];
+      const settings = controller.settings;
       let comparisonChangedSavedInk = false;
       for (const [pressureEnabled, excalidrawPencil] of [[false, false], [true, false], [false, true]]) {
         controller.updateSettings({...controller.settings, stylusPressure: pressureEnabled, excalidrawPencil});
@@ -1494,11 +1499,13 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         await settle();
         pointerId++;
       }
-      return { results, comparisonChangedSavedInk };
+      controller.updateSettings(settings);
+      return { results, comparisonChangedSavedInk, enabledByDefault: settings.excalidrawPencil };
     })()`);
     assert.deepEqual(livePencil, {
       results: Array(3).fill({ active: true, count: 1, visibleWhileDrawing: true, samePixels: true }),
-      comparisonChangedSavedInk: true
+      comparisonChangedSavedInk: true,
+      enabledByDefault: true
     });
     if (useWebKit) {
       const fractional = await page.evaluate(`(async () => {

@@ -35,8 +35,8 @@ export class ModernDrawSettingTab extends PluginSettingTab {
         .onChange((value) => this.plugin.updateSetting("stylusPressure", value)));
 
     new Setting(containerEl)
-      .setName("Excalidraw Pencil comparison")
-      .setDesc("Try Excalidraw's default freehand outline on fixed-width Pencil ink in notes. Toggle it to compare the same strokes.")
+      .setName("Excalidraw Pencil renderer")
+      .setDesc("Use Excalidraw's freehand outlines for fixed-width Pencil ink in notes.")
       .addToggle((toggle) => toggle.setValue(this.plugin.settings.excalidrawPencil)
         .onChange((value) => this.plugin.updateSetting("excalidrawPencil", value)));
 
