@@ -140,9 +140,7 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private readonly canvas: HTMLCanvasElement;
       private readonly inkSvg: SVGSVGElement;
       private readonly inkLayer: HTMLDivElement;
-      private readonly strokePaths = new WeakMap<InkStroke, {
-        smoothing: number; excalidrawPencil: boolean; path: InkPath; bitmapPath?: Path2D;
-      }>();
+      private readonly strokePaths = new WeakMap<InkStroke, { smoothing: number; path: InkPath; bitmapPath?: Path2D }>();
       private readonly strokeElements = new Map<string, SVGGElement>();
       private readonly strokePointBounds = new WeakMap<InkStroke, Rectangle>();
       private readonly strokeHorizontalExtents = new WeakMap<InkStroke, { left: number; right: number }>();
@@ -1564,12 +1562,12 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         if (!this.activeStroke) return;
         const stroke = this.activeStroke;
         const anchorTop = this.anchorScreenTop(stroke.anchor.pos);
-        const excalidrawPencil = this.useExcalidrawPencil(stroke);
-        const samples = excalidrawPencil ? [event] : pointerSamples(event);
+        const fixedWidthPencil = isFixedWidthPencilStroke(stroke);
+        const samples = fixedWidthPencil ? [event] : pointerSamples(event);
         for (const sample of samples) {
           const point = this.pointFromEvent(sample, anchorTop, stroke.horizontalOrigin);
           const previous = stroke.points.at(-1);
-          if (!excalidrawPencil || previous?.x !== point.x || previous.y !== point.y) stroke.points.push(point);
+          if (!fixedWidthPencil || previous?.x !== point.x || previous.y !== point.y) stroke.points.push(point);
         }
         this.requestRender();
       }
@@ -1725,17 +1723,17 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         } else if (this.document && this.activeStroke) {
           const ink = this.document;
           const stroke = this.activeStroke;
-          const excalidrawPencil = this.useExcalidrawPencil(stroke);
+          const fixedWidthPencil = isFixedWidthPencilStroke(stroke);
           if (stroke.stylus && event.type === "pointerup") {
             const end = this.pointFromEvent(event, this.anchorScreenTop(stroke.anchor.pos), stroke.horizontalOrigin);
-            if (excalidrawPencil) {
+            if (fixedWidthPencil) {
               const previous = stroke.points.at(-1);
               if (previous?.x !== end.x || previous.y !== end.y) stroke.points.push(end);
             } else {
               appendStylusEnd(stroke.points, end);
             }
           }
-          if (!excalidrawPencil) stroke.points = simplifyPoints(stroke.points, stroke.stylus ? STYLUS_SAMPLE_DISTANCE : undefined);
+          if (!fixedWidthPencil) stroke.points = simplifyPoints(stroke.points, stroke.stylus ? STYLUS_SAMPLE_DISTANCE : undefined);
           this.doubleTap.commit(tap, () => {
             this.doubleTap.remember(stroke.tool);
             ink.append(stroke);
@@ -2656,10 +2654,6 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         return bounds;
       }
 
-      private useExcalidrawPencil(stroke: InkStroke): boolean {
-        return dependencies.controller.settings.excalidrawPencil && isFixedWidthPencilStroke(stroke);
-      }
-
       private drawStroke(
         stroke: InkStroke, scrollRect: DOMRect, buffer: Rectangle, lineTops: Map<number, number>, darkMode: boolean,
         next: Element | null, selectionColor?: string
@@ -2669,14 +2663,13 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         // Selected preview strokes change in place during a drag.
         const cacheable = complete && !this.selectionWorkingSet;
         const smoothing = dependencies.controller.settings.strokeSmoothing;
-        const excalidrawPencil = this.useExcalidrawPencil(stroke);
         const transform = this.strokeTransform(stroke, scrollRect, this.workspaceOrigin, lineTops);
         const { scale } = transform;
         let entry = cacheable ? this.strokePaths.get(stroke) : undefined;
-        if (!entry || entry.smoothing !== smoothing || entry.excalidrawPencil !== excalidrawPencil) {
-          const path = createNoteInkPath(stroke, smoothing, complete, excalidrawPencil);
+        if (!entry || entry.smoothing !== smoothing) {
+          const path = createNoteInkPath(stroke, smoothing, complete);
           if (!path) return next;
-          entry = { smoothing, excalidrawPencil, path };
+          entry = { smoothing, path };
           if (cacheable) this.strokePaths.set(stroke, entry);
         }
         const { bounds, d, width, origin } = entry.path;

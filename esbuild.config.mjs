@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const production = process.argv[2] === "production";
 const projectRoot = fileURLToPath(new URL(".", import.meta.url));
-const perfectFreehandLicense = readFileSync(new URL("./node_modules/obsidian-excalidraw-freehand/LICENSE", import.meta.url), "utf8");
+const perfectFreehandLicense = readFileSync(new URL("./node_modules/pencil-freehand/LICENSE", import.meta.url), "utf8");
 const context = await esbuild.context({
   absWorkingDir: projectRoot,
   entryPoints: [fileURLToPath(new URL("./src/main.ts", import.meta.url))],

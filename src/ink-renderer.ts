@@ -1,4 +1,4 @@
-import { getStroke as getExcalidrawStroke } from "obsidian-excalidraw-freehand";
+import { getStroke as getPencilStroke } from "pencil-freehand";
 import { getStroke } from "perfect-freehand";
 import { simplifyPoints, STYLUS_SAMPLE_DISTANCE, type Rectangle, type ScreenPoint } from "./geometry";
 import type { InkPoint, InkStroke } from "./model";
@@ -56,14 +56,10 @@ export function isFixedWidthPencilStroke(stroke: InkStroke): boolean {
     && stroke.stylus !== false && !stroke.rendering && !stroke.simulatePressure;
 }
 
-export function createNoteInkPath(
-  stroke: InkStroke, smoothing: number, complete: boolean, excalidrawPencil = false
-): InkPath | undefined {
+export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete: boolean): InkPath | undefined {
   if (!stroke.points.length) return;
-  if (excalidrawPencil && isFixedWidthPencilStroke(stroke)) {
-    const { x, y } = stroke.points[0];
-    const local = stroke.points.map((point) => ({ ...point, x: point.x - x, y: point.y - y }));
-    return { ...createFixedWidthNoteOutline(local, stroke.width, false), origin: { x, y } };
+  if (isFixedWidthPencilStroke(stroke)) {
+    return createFixedWidthNoteOutline(stroke.points, stroke.width);
   }
   const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
   const include = (x: number, y: number, radius = 0) => {
@@ -88,9 +84,6 @@ export function createNoteInkPath(
   const radius = stroke.width / 2;
   const constantWidth = stroke.tool === "highlighter" || stroke.pressureSensitive === false
     || samples.every(({ pressure }) => pressure === 0.5);
-  if (isFixedWidthPencilStroke(stroke) && radius >= 0.5) {
-    return createFixedWidthNoteOutline(points, stroke.width);
-  }
   const curves = stylus && smoothing > 0 ? fitNoteCurves(points) : [];
   if (constantWidth) {
     for (const { x, y } of points) include(x, y, radius);
@@ -138,55 +131,29 @@ export function createNoteInkPath(
   return { d: d.trimEnd(), bounds };
 }
 
-function createFixedWidthNoteOutline(points: readonly InkPoint[], width: number, splitReversals = true): InkPath {
-  // Match the default freehand profile from Obsidian Excalidraw 2.20.6 with fixed pressure.
+function createFixedWidthNoteOutline(points: readonly InkPoint[], width: number): InkPath | undefined {
   const thinning = 0.6;
   const easing = (pressure: number) => Math.sin(pressure * Math.PI / 2);
   // The brush takes a size parameter. Modern Draw stores the actual diameter.
   const strokeWidth = width / (4.25 * 2 * easing(0.5 + thinning / 2));
+  const { x: originX, y: originY } = points[0];
+  const input = points.map(({ x, y }) => [x - originX, y - originY, 1]);
+  const outline = getPencilStroke(input, {
+    size: 4.25 * strokeWidth, thinning, smoothing: 0.5, streamline: 0.5, easing, simulatePressure: false, last: true
+  });
+  if (!outline.length) return;
   const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
-  const coordinate = (value: number) => splitReversals
-    ? Math.trunc(value * 100) / 100
-    : String(value).replace(/(\d*\.\d{0,2})[\de-]*/g, "$1");
-  const paths: string[] = [];
-  let start = 0;
-  let winding: number | undefined;
-  const appendOutline = (end: number) => {
-    const input = points.slice(start, end).map(({ x, y }) => [x, y, 1]);
-    const outline = getExcalidrawStroke(input, {
-      size: 4.25 * strokeWidth, thinning, smoothing: 0.5, streamline: 0.5, easing, simulatePressure: false, last: true
-    });
-    const [firstX, firstY] = outline[0];
-    const area = outline.reduce((sum, [x, y], index) => {
-      const [nx, ny] = outline[(index + 1) % outline.length];
-      return sum + (x - firstX) * (ny - firstY) - (y - firstY) * (nx - firstX);
-    }, 0);
-    if (area) winding ??= Math.sign(area);
-    if (winding && area * winding < 0) outline.reverse();
-    const origin = outline[0].map(coordinate).join(" ");
-    const curves = outline.map(([x, y], index) => {
-      bounds.left = Math.min(bounds.left, x);
-      bounds.top = Math.min(bounds.top, y);
-      bounds.right = Math.max(bounds.right, x);
-      bounds.bottom = Math.max(bounds.bottom, y);
-      const [nx, ny] = outline[(index + 1) % outline.length];
-      return `${coordinate(x)} ${coordinate(y)} ${coordinate((x + nx) / 2)} ${coordinate((y + ny) / 2)}`;
-    });
-    paths.push(`M ${origin} Q ${curves.join(" ")} L ${origin} Z`);
-  };
-  for (let i = 1; splitReversals && i < points.length - 1; i++) {
-    const { x, y } = points[i];
-    const previous = points[i - 1], next = points[i + 1];
-    const dx = x - previous.x, dy = y - previous.y;
-    const nx = next.x - x, ny = next.y - y;
-    if (dx * nx + dy * ny < -0.85 * Math.hypot(dx, dy) * Math.hypot(nx, ny)) {
-      // Cap both pieces at the reversal and fill them together to avoid holes.
-      appendOutline(i + 1);
-      start = i;
-    }
-  }
-  appendOutline(points.length);
-  return { d: paths.join(" "), bounds };
+  const coordinate = (value: number) => String(value).replace(/(\d*\.\d{0,2})[\de-]*/g, "$1");
+  const start = outline[0].map(coordinate).join(" ");
+  const curves = outline.map(([x, y], index) => {
+    bounds.left = Math.min(bounds.left, x);
+    bounds.top = Math.min(bounds.top, y);
+    bounds.right = Math.max(bounds.right, x);
+    bounds.bottom = Math.max(bounds.bottom, y);
+    const [nx, ny] = outline[(index + 1) % outline.length];
+    return `${coordinate(x)} ${coordinate(y)} ${coordinate((x + nx) / 2)} ${coordinate((y + ny) / 2)}`;
+  });
+  return { d: `M ${start} Q ${curves.join(" ")} L ${start} Z`, bounds, origin: { x: originX, y: originY } };
 }
 
 function interpolateInkPoint(a: InkPoint, b: InkPoint, amount: number): InkPoint {

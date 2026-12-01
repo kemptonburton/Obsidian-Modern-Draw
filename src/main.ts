@@ -217,10 +217,11 @@ export default class ModernDrawPlugin extends Plugin {
   private async loadSettings(): Promise<void> {
     const loaded = (await this.loadData()) as (Partial<ModernDrawSettings> & {
       pinnedColors?: unknown; regionDisplay?: unknown; zoom?: unknown; canvasLayout?: unknown; pencilZoomAffectsInk?: unknown;
-      pinHeaderDuringHorizontalScroll?: unknown;
+      pinHeaderDuringHorizontalScroll?: unknown; excalidrawPencil?: unknown;
     }) | null;
     const { regionDisplay: legacyDisplay, zoom: _syncedZoom, canvasLayout: _defaultLayout,
-      pencilZoomAffectsInk: _pencilZoom, pinHeaderDuringHorizontalScroll: _pinnedHeader, ...saved } = loaded ?? {};
+      pencilZoomAffectsInk: _pencilZoom, pinHeaderDuringHorizontalScroll: _pinnedHeader,
+      excalidrawPencil: _rendererTrial, ...saved } = loaded ?? {};
     const merged = { ...DEFAULT_SETTINGS, ...saved };
     const legacyColors = normalizeLegacyColors(loaded?.pinnedColors);
     const previousOverride = legacyDisplay === "icon" ? undefined : parseRegionDisplay(legacyDisplay);
@@ -230,7 +231,6 @@ export default class ModernDrawPlugin extends Plugin {
       importScaleReference: typeof merged.importScaleReference === "string" ? merged.importScaleReference : "",
       matchNotabilityImportSize: merged.matchNotabilityImportSize !== false,
       stylusPressure: merged.stylusPressure !== false,
-      excalidrawPencil: merged.excalidrawPencil !== false,
       inkLocation: ["root", "same", "subfolder", "fixed"].includes(merged.inkLocation)
         ? merged.inkLocation : DEFAULT_SETTINGS.inkLocation,
       inkFolder: checkedFolder(merged.inkFolder) ?? DEFAULT_SETTINGS.inkFolder,

@@ -115,7 +115,6 @@ export interface ModernDrawSettings {
   matchNotabilityImportSize: boolean;
   autoDrawWithPen: boolean;
   stylusPressure: boolean;
-  excalidrawPencil: boolean;
   writingHand: WritingHand;
   toolbarAlignment: ToolbarAlignment;
   doubleTapToErase: boolean;
@@ -147,7 +146,6 @@ export const DEFAULT_SETTINGS: ModernDrawSettings = {
   matchNotabilityImportSize: true,
   autoDrawWithPen: true,
   stylusPressure: true,
-  excalidrawPencil: true,
   writingHand: "off",
   toolbarAlignment: "writing-hand",
   doubleTapToErase: true,

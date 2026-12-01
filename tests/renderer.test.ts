@@ -85,25 +85,18 @@ test("live Pencil ink uses the same path as the saved stroke", () => {
     points: [[0, 0], [0, 0], [0.17, 0.12], [4, 0], [4, 0], [8, 2], [8.03, 2], [10, 6]]
       .map(([x, y], index) => ({ x, y, pressure: 0.3 + index * 0.08 }))
   };
-  const saved = { ...live, points: simplifyPoints(live.points, STYLUS_SAMPLE_DISTANCE) };
   for (const pressureSensitive of [true, false]) {
+    const points = pressureSensitive ? simplifyPoints(live.points, STYLUS_SAMPLE_DISTANCE) : live.points;
     const preview = createNoteInkPath({ ...live, pressureSensitive }, 0.72, false);
-    const finished = createNoteInkPath({ ...saved, pressureSensitive }, 0.72, true);
+    const finished = createNoteInkPath({ ...live, points, pressureSensitive }, 0.72, true);
     assert.deepEqual(preview, finished);
     if (!pressureSensitive) {
       assert.match(preview!.d, /^M .* Q .* Z$/);
     }
   }
-  const retraced = {
-    ...live, pressureSensitive: false,
-    points: [0, 10, 0].map(x => ({ x, y: 0, pressure: 0.5 }))
-  };
-  const outline = createNoteInkPath(retraced, 1, false)!;
-  assert.equal(outline.d.split("M ").length - 1, 2);
-  assert.ok(outline.bounds.right > 10);
 });
 
-test("the Excalidraw outline keeps the configured pen width and rounds the caps", () => {
+test("the fixed-width Pencil outline keeps the configured width and rounds the caps", () => {
   const stroke: InkStroke = {
     id: "coarse-curve", tool: "pen", color: "#07599c", width: 3, opacity: 1,
     anchor: { pos: 0, lineText: "" }, stylus: true, pressureSensitive: false,
@@ -116,16 +109,15 @@ test("the Excalidraw outline keeps the configured pen width and rounds the caps"
   assert.match(path.d, /^M (\S+ \S+) Q \1 .* L \1 Z$/);
 });
 
-test("the Excalidraw comparison uses the original Pencil samples in stroke-local coordinates", () => {
+test("fixed-width ink uses the original Pencil samples in stroke-local coordinates", () => {
   const stroke: InkStroke = {
-    id: "excalidraw-comparison", tool: "pen", color: "#07599c", width: 3, opacity: 1,
+    id: "local-pencil", tool: "pen", color: "#07599c", width: 3, opacity: 1,
     anchor: { pos: 0, lineText: "" }, stylus: true, pressureSensitive: false,
     points: [[8, 4], [12, 4], [12.1, 4.2], [16, 7], [20, 8], [14, 7], [11, 9]]
       .map(([x, y]) => ({ x, y, pressure: 0.5 }))
   };
-  const path = createNoteInkPath(stroke, 0.72, false, true)!;
+  const path = createNoteInkPath(stroke, 0.72, false)!;
   assert.deepEqual(path.origin, { x: 8, y: 4 });
-  assert.deepEqual(createNoteInkPath(stroke, 0.2, true, true), path);
+  assert.deepEqual(createNoteInkPath(stroke, 0.2, true), path);
   assert.equal(path.d.split("M ").length - 1, 1);
-  assert.notEqual(createNoteInkPath(stroke, 0.72, false)?.d, path.d);
 });
