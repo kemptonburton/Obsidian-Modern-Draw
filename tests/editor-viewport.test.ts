@@ -1094,7 +1094,7 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       const ink = getComputedStyle(document.querySelector(".modern-draw-note-ink")!);
       return { zoom: scroll.zoom, scrollTransform: scroll.transform, inkTransform: ink.transform };
     }), { zoom: "2.5", scrollTransform: "none", inkTransform: "none" });
-    await page.waitForSelector('[data-stroke-id="resolution"] path[stroke="#ff00ff"]', { state: "attached" });
+    await page.waitForSelector('[data-stroke-id="resolution"] path[fill="#ff00ff"]', { state: "attached" });
     const readInkEdge = async (area: typeof clip) => {
       const raster = await page.screenshot({ clip: area, scale: "device" });
       return page.evaluate(async (encoded) => {
@@ -1390,10 +1390,15 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         opacity: 0.5, color: "#00aa32", pressureSensitive: true,
         points: [[0, 55, 0.15], [25, 55, 0.9], [55, 55, 0.2], [25, 55, 0.65], [8, 72, 0.4]]
           .map(([x, y, pressure]) => ({ x: stroke.points[0].x + x, y, pressure })) };
-      ink.append(pressureStroke);
-      await settle();
-      const [first, , turn] = surface.toCanvasPoints(pressureStroke);
-      const retrace = Array.from({ length: 30 }, (_, i) => sample(first.x + (turn.x - first.x) * i / 29, first.y));
+      const retrace = [];
+      for (const pressureSensitive of [true, false]) {
+        const retraced = { ...pressureStroke, pressureSensitive };
+        ink.append(retraced);
+        await settle();
+        const [first, , turn] = surface.toCanvasPoints(retraced);
+        retrace.push(...Array.from({ length: 30 }, (_, i) => sample(first.x + (turn.x - first.x) * i / 29, first.y)));
+        ink.eraseStrokes(new Set([retraced.id]));
+      }
       const shaky = { ...stroke, id: "ios-shaky-pen", width: 2, color: "#ff9a00",
         points: Array.from({ length: 46 }, (_, index) => ({
           x: stroke.points[0].x + index * 1.5,

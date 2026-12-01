@@ -1,6 +1,11 @@
+import * as laserPointerModule from "@excalidraw/laser-pointer";
 import { getStroke } from "perfect-freehand";
 import { simplifyPoints, STYLUS_SAMPLE_DISTANCE, type Rectangle, type ScreenPoint } from "./geometry";
 import type { InkPoint, InkStroke } from "./model";
+
+// The package's CommonJS entry exposes its module under default in Node.
+const { LaserPointer } = (Reflect.get(laserPointerModule, "default") as typeof laserPointerModule | undefined)
+  ?? laserPointerModule;
 
 /** Imported neutral ink follows the viewing theme while keeping its source color. */
 export function inkDisplayColor(stroke: InkStroke, darkMode: boolean): string {
@@ -74,6 +79,9 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
   const radius = stroke.width / 2;
   const constantWidth = stroke.tool === "highlighter" || stroke.pressureSensitive === false
     || samples.every(({ pressure }) => pressure === 0.5);
+  if (stroke.tool === "pen" && stroke.pressureSensitive === false && stylus && radius >= 0.5) {
+    return createFixedWidthNoteOutline(points, radius);
+  }
   const curves = stylus && smoothing > 0 ? fitNoteCurves(points) : [];
   if (constantWidth) {
     for (const { x, y } of points) include(x, y, radius);
@@ -119,6 +127,57 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
       + `L ${b.x + bx * b.r} ${b.y + by * b.r} L ${a.x + bx * a.r} ${a.y + by * a.r} Z `;
   }
   return { d: d.trimEnd(), bounds };
+}
+
+function createFixedWidthNoteOutline(points: readonly InkPoint[], radius: number): InkPath {
+  // Excalidraw uses the laser outline with full pressure and pen streamline.
+  // Modern Draw stores the actual diameter rather than an Excalidraw size preset.
+  const newOutline = () => new LaserPointer({ size: radius, streamline: 0.2, simplify: 0 });
+  const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  const coordinate = (value: number) => Math.trunc(value * 100) / 100;
+  let laser = newOutline();
+  let path = "";
+  let winding: number | undefined;
+  const appendOutline = () => {
+    const outline = laser.getStrokeOutline();
+    const [firstX, firstY] = outline[0];
+    const area = outline.reduce((sum, [x, y], index) => {
+      const [nx, ny] = outline[(index + 1) % outline.length];
+      return sum + (x - firstX) * (ny - firstY) - (y - firstY) * (nx - firstX);
+    }, 0);
+    winding ??= Math.sign(area);
+    if (area * winding < 0) outline.reverse();
+    const [x, y] = outline[0];
+    const start = `${coordinate(x)} ${coordinate(y)}`;
+    const curves = outline.map(([x, y], index) => {
+      bounds.left = Math.min(bounds.left, x);
+      bounds.top = Math.min(bounds.top, y);
+      bounds.right = Math.max(bounds.right, x);
+      bounds.bottom = Math.max(bounds.bottom, y);
+      const [nx, ny] = outline[(index + 1) % outline.length];
+      return `${coordinate(x)} ${coordinate(y)} ${coordinate((x + nx) / 2)} ${coordinate((y + ny) / 2)}`;
+    });
+    path += ` M ${start} Q ${curves.join(" ")} L ${start} Z`;
+  };
+  for (let i = 0; i < points.length; i++) {
+    const { x, y } = points[i];
+    const previous = points[i - 1], next = points[i + 1];
+    if (previous && next) {
+      const dx = x - previous.x, dy = y - previous.y;
+      const nx = next.x - x, ny = next.y - y;
+      if (dx * nx + dy * ny < -0.85 * Math.hypot(dx, dy) * Math.hypot(nx, ny)) {
+        // An almost exact reversal can fold the outline back into itself.
+        // Cap both pieces at the same point and fill them in one operation.
+        laser.options.streamline = 0;
+        laser.addPoint([x, y, 1]);
+        appendOutline();
+        laser = newOutline();
+      }
+    }
+    laser.addPoint([x, y, 1]);
+  }
+  appendOutline();
+  return { d: path.trimStart(), bounds };
 }
 
 function interpolateInkPoint(a: InkPoint, b: InkPoint, amount: number): InkPoint {

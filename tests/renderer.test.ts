@@ -54,8 +54,8 @@ test("constant-width stylus ink keeps its outline across pressure changes and sa
   assert.equal(saved.strokes[0].pressureSensitive, false);
   assert.deepEqual(outline(saved.strokes[0]), outline(stroke));
   const path = createNoteInkPath(stroke, 0.72, true);
-  assert.equal(path?.width, 3);
-  assert.match(path!.d, / L /);
+  assert.equal(path?.width, undefined);
+  assert.match(path!.d, /^M .* Q .* Z$/);
   assert.deepEqual(createNoteInkPath(flat, 0.72, false), path);
   assert.deepEqual(createNoteInkPath(saved.strokes[0], 0.72, true), path);
   const pressurePath = createNoteInkPath({ ...stroke, pressureSensitive: undefined }, 0.72, true);
@@ -91,32 +91,26 @@ test("live Pencil ink uses the same path as the saved stroke", () => {
     const finished = createNoteInkPath({ ...saved, pressureSensitive }, 0.72, true);
     assert.deepEqual(preview, finished);
     if (!pressureSensitive) {
-      assert.match(preview!.d, /^M 0 0 .* C .* 10 6$/);
-      assert.doesNotMatch(createNoteInkPath({ ...live, pressureSensitive }, 0, false)!.d, / C /);
+      assert.match(preview!.d, /^M .* Q .* Z$/);
     }
   }
   const retraced = {
     ...live, pressureSensitive: false,
     points: [0, 10, 0].map(x => ({ x, y: 0, pressure: 0.5 }))
   };
-  assert.equal(createNoteInkPath(retraced, 1, false)!.d, "M 0 0 L 10 0 L 0 0");
+  const outline = createNoteInkPath(retraced, 1, false)!;
+  assert.equal(outline.d.split("M ").length - 1, 2);
+  assert.ok(outline.bounds.right > 10);
 });
 
-test("whole-pixel Pencil samples form a continuous tangent around a broad turn", () => {
+test("the Excalidraw outline keeps the configured pen width and rounds the caps", () => {
   const stroke: InkStroke = {
     id: "coarse-curve", tool: "pen", color: "#07599c", width: 3, opacity: 1,
     anchor: { pos: 0, lineText: "" }, stylus: true, pressureSensitive: false,
-    points: [[0, 0], [4, -4], [10, -6], [16, -4], [20, 0]].map(([x, y]) => ({ x, y, pressure: 0.5 }))
+    points: [0, 4, 10, 16, 20].map(x => ({ x, y: 0, pressure: 0.5 }))
   };
-  const path = createNoteInkPath(stroke, 0.72, false)!.d;
-  const segments = path.split(" C ").slice(1).map(segment => segment.split(" ").map(Number));
-  assert.equal(segments.length, stroke.points.length - 1);
-  for (let i = 1; i < segments.length; i++) {
-    const [, , tailX, tailY, x, y] = segments[i - 1];
-    const [headX, headY] = segments[i];
-    const ax = x - tailX, ay = y - tailY;
-    const bx = headX - x, by = headY - y;
-    assert.ok(Math.abs(ax * by - ay * bx) < 1e-7);
-    assert.ok(ax * bx + ay * by > 0);
-  }
+  const path = createNoteInkPath(stroke, 0.72, false)!;
+  assert.ok(Math.abs(path.bounds.bottom - path.bounds.top - stroke.width) < 0.001);
+  assert.ok(path.bounds.left < 0 && path.bounds.right > 20);
+  assert.match(path.d, /^M .* Q .* Z$/);
 });
