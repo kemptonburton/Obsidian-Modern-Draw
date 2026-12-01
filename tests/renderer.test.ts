@@ -113,4 +113,12 @@ test("the Excalidraw outline keeps the configured pen width and rounds the caps"
   assert.ok(Math.abs(path.bounds.bottom - path.bounds.top - stroke.width) < 0.001);
   assert.ok(path.bounds.left < 0 && path.bounds.right > 20);
   assert.match(path.d, /^M .* Q .* Z$/);
+  const [start, curves] = path.d.slice(2, -2).split(" Q ");
+  const [x, y] = start.split(" ").map(Number);
+  const coordinates = curves.split(" ").map(Number);
+  const [firstX, firstY] = coordinates;
+  const [lastX, lastY, endX, endY] = coordinates.slice(-4);
+  assert.deepEqual([endX, endY], [x, y]);
+  assert.ok(Math.abs((firstX + lastX) / 2 - x) < 0.001);
+  assert.ok(Math.abs((firstY + lastY) / 2 - y) < 0.001);
 });
