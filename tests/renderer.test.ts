@@ -91,8 +91,8 @@ test("live Pencil ink uses the same path as the saved stroke", () => {
     const finished = createNoteInkPath({ ...saved, pressureSensitive }, 0.72, true);
     assert.deepEqual(preview, finished);
     if (!pressureSensitive) {
-      assert.match(preview!.d, /^M 0 0 L .* Q .* L 10 6$/);
-      assert.doesNotMatch(createNoteInkPath({ ...live, pressureSensitive }, 0, false)!.d, / Q /);
+      assert.match(preview!.d, /^M 0 0 .* C .* 10 6$/);
+      assert.doesNotMatch(createNoteInkPath({ ...live, pressureSensitive }, 0, false)!.d, / C /);
     }
   }
   const retraced = {
@@ -100,4 +100,23 @@ test("live Pencil ink uses the same path as the saved stroke", () => {
     points: [0, 10, 0].map(x => ({ x, y: 0, pressure: 0.5 }))
   };
   assert.equal(createNoteInkPath(retraced, 1, false)!.d, "M 0 0 L 10 0 L 0 0");
+});
+
+test("whole-pixel Pencil samples form a continuous tangent around a broad turn", () => {
+  const stroke: InkStroke = {
+    id: "coarse-curve", tool: "pen", color: "#07599c", width: 3, opacity: 1,
+    anchor: { pos: 0, lineText: "" }, stylus: true, pressureSensitive: false,
+    points: [[0, 0], [4, -4], [10, -6], [16, -4], [20, 0]].map(([x, y]) => ({ x, y, pressure: 0.5 }))
+  };
+  const path = createNoteInkPath(stroke, 0.72, false)!.d;
+  const segments = path.split(" C ").slice(1).map(segment => segment.split(" ").map(Number));
+  assert.equal(segments.length, stroke.points.length - 1);
+  for (let i = 1; i < segments.length; i++) {
+    const [, , tailX, tailY, x, y] = segments[i - 1];
+    const [headX, headY] = segments[i];
+    const ax = x - tailX, ay = y - tailY;
+    const bx = headX - x, by = headY - y;
+    assert.ok(Math.abs(ax * by - ay * bx) < 1e-7);
+    assert.ok(ax * bx + ay * by > 0);
+  }
 });

@@ -74,16 +74,17 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
   const radius = stroke.width / 2;
   const constantWidth = stroke.tool === "highlighter" || stroke.pressureSensitive === false
     || samples.every(({ pressure }) => pressure === 0.5);
-  const corners = stylus ? fitNoteCorners(points, smoothing, Math.min(2.5, stroke.width * 0.7)) : [];
+  const curves = stylus && smoothing > 0 ? fitNoteCurves(points) : [];
   if (constantWidth) {
-    // The fitted curve stays within the bounds of its neighboring samples.
     for (const { x, y } of points) include(x, y, radius);
     const dot = points.every(({ x, y }) => x === first.x && y === first.y) ? first : undefined;
     const line = dot ? " h 0" : points.slice(1).map(({ x, y }, index) => {
-      const corner = corners[index + 1];
-      return corner
-        ? ` L ${corner.start.x} ${corner.start.y} Q ${x} ${y} ${corner.end.x} ${corner.end.y}`
-        : ` L ${x} ${y}`;
+      const curve = curves[index];
+      if (!curve) return ` L ${x} ${y}`;
+      const [a, b] = curve;
+      include(a.x, a.y, radius);
+      include(b.x, b.y, radius);
+      return ` C ${a.x} ${a.y} ${b.x} ${b.y} ${x} ${y}`;
     }).join("");
     return { d: `M ${first.x} ${first.y}${line}`, bounds, width: stroke.width, dot };
   }
@@ -92,8 +93,8 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
   // winding so retracing a line cannot cut holes in the fill.
   let d = "";
   const brush = points.flatMap((point, index) => {
-    const corner = corners[index];
-    return corner ? sampleNoteCorner(corner.start, point, corner.end) : [point];
+    const curve = curves[index - 1];
+    return curve ? sampleNoteCurve(points[index - 1], ...curve, point) : [point];
   }).map(({ x, y, pressure }) => {
     const force = Math.max(0, Math.min(1, pressure));
     const r = radius * (1 + 0.68 * (2 * force - 1));
@@ -132,6 +133,7 @@ function smoothNoteSamples(samples: InkPoint[], width: number, smoothing: number
   if (samples.length < 3 || !smoothing) return samples;
   const distances = [0];
   const areas = [{ x: 0, y: 0, pressure: 0 }];
+  const integrals = [{ x: 0, y: 0, pressure: 0 }];
   // Integrate along the centerline so unevenly spaced Pencil samples get
   // weighted by distance traveled, rather than by how often they arrived.
   for (let i = 1; i < samples.length; i++) {
@@ -139,6 +141,13 @@ function smoothNoteSamples(samples: InkPoint[], width: number, smoothing: number
     const length = Math.hypot(b.x - a.x, b.y - a.y);
     distances.push(distances[i - 1] + length);
     const area = areas[i - 1];
+    const integral = integrals[i - 1];
+    const squared = length * length / 6;
+    integrals.push({
+      x: integral.x + area.x * length + (2 * a.x + b.x) * squared,
+      y: integral.y + area.y * length + (2 * a.y + b.y) * squared,
+      pressure: integral.pressure + area.pressure * length + (2 * a.pressure + b.pressure) * squared
+    });
     areas.push({
       x: area.x + (a.x + b.x) * length / 2,
       y: area.y + (a.y + b.y) * length / 2,
@@ -156,30 +165,42 @@ function smoothNoteSamples(samples: InkPoint[], width: number, smoothing: number
     const start = samples[left];
     const point = interpolateInkPoint(start, samples[right], length / (distances[right] - distances[left] || 1));
     const area = areas[left];
+    const integral = integrals[left];
+    const squared = length * length / 6;
     return {
       point,
-      x: area.x + (start.x + point.x) * length / 2,
-      y: area.y + (start.y + point.y) * length / 2,
-      pressure: area.pressure + (start.pressure + point.pressure) * length / 2
+      x: integral.x + area.x * length + (2 * start.x + point.x) * squared,
+      y: integral.y + area.y * length + (2 * start.y + point.y) * squared,
+      pressure: integral.pressure + area.pressure * length + (2 * start.pressure + point.pressure) * squared
     };
   };
   const total = distances[distances.length - 1];
-  const window = Math.min(7, Math.max(3.5, width * 1.6));
+  const averagingDistance = Math.min(8, Math.max(4, width * 2.2));
   const maxShift = Math.min(1.4, width * 0.55) * smoothing;
-  const strength = 1 - (1 - smoothing) ** 2;
+  const strength = 1 - (1 - smoothing) ** 3;
   return samples.map((point, i) => {
     const distance = distances[i];
-    const span = Math.min(window, distance, total - distance);
-    if (span < 0.25) return point;
-    const before = atDistance(distance - span);
-    const after = atDistance(distance + span);
-    const dx = (after.x - before.x) / (2 * span) - point.x;
-    const dy = (after.y - before.y) / (2 * span) - point.y;
-    const ax = point.x - before.point.x, ay = point.y - before.point.y;
-    const bx = after.point.x - point.x, by = after.point.y - point.y;
-    const cusp = ax * bx + ay * by < -0.35 * Math.hypot(ax, ay) * Math.hypot(bx, by);
-    const blend = cusp ? 0 : Math.min(strength, maxShift / (Math.hypot(dx, dy) || 1));
-    const averagePressure = (after.pressure - before.pressure) / (2 * span);
+    const available = Math.min(averagingDistance, distance, total - distance);
+    if (available < 0.25) return point;
+    // Check direction over a shorter distance than the smoothing window so
+    // a tight, rounded loop isn't mistaken for an abrupt reversal.
+    const turnSpan = Math.min(2.5, available);
+    const entry = atDistance(distance - turnSpan);
+    const exit = atDistance(distance + turnSpan);
+    const ax = point.x - entry.point.x, ay = point.y - entry.point.y;
+    const bx = exit.point.x - point.x, by = exit.point.y - point.y;
+    const alignment = (ax * bx + ay * by) / (Math.hypot(ax, ay) * Math.hypot(bx, by) || 1);
+    const span = alignment < 0.35 ? turnSpan : available;
+    const before = span === turnSpan ? entry : atDistance(distance - span);
+    const after = span === turnSpan ? exit : atDistance(distance + span);
+    // The second difference integrates a triangular window. Giving nearby
+    // samples more weight damps repeating steps while preserving tighter curves.
+    const center = integrals[i];
+    const weight = span * span;
+    const dx = (after.x - 2 * center.x + before.x) / weight - point.x;
+    const dy = (after.y - 2 * center.y + before.y) / weight - point.y;
+    const blend = alignment < -0.35 ? 0 : Math.min(strength, maxShift / (Math.hypot(dx, dy) || 1));
+    const averagePressure = (after.pressure - 2 * center.pressure + before.pressure) / weight;
     return {
       x: point.x + dx * blend,
       y: point.y + dy * blend,
@@ -188,36 +209,62 @@ function smoothNoteSamples(samples: InkPoint[], width: number, smoothing: number
   });
 }
 
-function fitNoteCorners(points: readonly InkPoint[], smoothing: number, maxReach: number) {
-  return points.map((point, index) => {
+function fitNoteCurves(points: readonly InkPoint[]): ([InkPoint, InkPoint] | undefined)[] {
+  const tangents = points.map((point, index) => {
     const before = points[index - 1];
     const after = points[index + 1];
-    if (!before || !after || !smoothing) return;
+    if (!before || !after) return;
     const dx = point.x - before.x, dy = point.y - before.y;
     const ex = after.x - point.x, ey = after.y - point.y;
     const incoming = Math.hypot(dx, dy);
     const outgoing = Math.hypot(ex, ey);
     if (!incoming || !outgoing) return;
-    // Leave tight corners and reversals in the original place. Broad turns
-    // get a short quadratic tangent to both straight segments.
-    const alignment = (dx * ex + dy * ey) / (incoming * outgoing);
-    if (alignment < 0 || alignment > 0.9995) return;
-    const reach = Math.min(maxReach, Math.min(incoming, outgoing) * smoothing * 0.4);
+    if (dx * ex + dy * ey < -0.55 * incoming * outgoing) return;
+    const x = dx / incoming + ex / outgoing;
+    const y = dy / incoming + ey / outgoing;
+    const length = Math.hypot(x, y);
     return {
-      start: interpolateInkPoint(point, before, reach / incoming),
-      end: interpolateInkPoint(point, after, reach / outgoing)
+      x: x / length,
+      y: y / length,
+      reach: Math.min(incoming, outgoing) / 2
     };
+  });
+  return points.slice(1).map((end, index) => {
+    const start = points[index];
+    const dx = end.x - start.x, dy = end.y - start.y;
+    const length = Math.hypot(dx, dy);
+    if (!length) return;
+    // Neighboring spans share each tangent. Limiting the handles keeps
+    // tightly spaced samples and abrupt reversals from growing loops.
+    const a = tangents[index], b = tangents[index + 1];
+    const c1 = interpolateInkPoint(start, end, 1 / 3);
+    const c2 = interpolateInkPoint(start, end, 2 / 3);
+    if (a) {
+      const reach = Math.min(length / 3, a.reach);
+      c1.x = start.x + a.x * reach;
+      c1.y = start.y + a.y * reach;
+    }
+    if (b) {
+      const reach = Math.min(length / 3, b.reach);
+      c2.x = end.x - b.x * reach;
+      c2.y = end.y - b.y * reach;
+    }
+    const bend = Math.max(Math.abs(dx * (c1.y - start.y) - dy * (c1.x - start.x)),
+      Math.abs(dx * (c2.y - start.y) - dy * (c2.x - start.x))) / length;
+    return bend > 0.003 ? [c1, c2] : undefined;
   });
 }
 
-function sampleNoteCorner(start: InkPoint, control: InkPoint, end: InkPoint): InkPoint[] {
-  // Sample the same curve finely enough that the pressure brush's connecting
-  // strips approximate it within a fraction of a pixel at maximum note zoom.
-  const bend = Math.hypot(start.x - 2 * control.x + end.x, start.y - 2 * control.y + end.y) / 4;
-  const steps = Math.max(2, Math.ceil(Math.sqrt(bend / 0.045)));
-  return Array.from({ length: steps + 1 }, (_, index) => {
-    const t = index / steps;
-    return interpolateInkPoint(interpolateInkPoint(start, control, t), interpolateInkPoint(control, end, t), t);
+function sampleNoteCurve(start: InkPoint, a: InkPoint, b: InkPoint, end: InkPoint): InkPoint[] {
+  const curvature = Math.max(Math.hypot(start.x - 2 * a.x + b.x, start.y - 2 * a.y + b.y),
+    Math.hypot(a.x - 2 * b.x + end.x, a.y - 2 * b.y + end.y));
+  const steps = Math.max(2, Math.ceil(Math.sqrt(0.75 * curvature / 0.045)));
+  return Array.from({ length: steps }, (_, index) => {
+    const t = (index + 1) / steps;
+    const left = interpolateInkPoint(start, a, t);
+    const middle = interpolateInkPoint(a, b, t);
+    const right = interpolateInkPoint(b, end, t);
+    return interpolateInkPoint(interpolateInkPoint(left, middle, t), interpolateInkPoint(middle, right, t), t);
   });
 }
 
