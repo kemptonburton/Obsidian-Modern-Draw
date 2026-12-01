@@ -2392,14 +2392,14 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         const height = Math.max(1, Math.min(layerHeight, bottom) - top);
         this.canvas.style.left = `${left}px`;
         this.canvas.style.top = `${top}px`;
-        // Use a screen-sized canvas layer on iOS. The inverse CSS scale
-        // preserves its visible size inside the transformed native scroller.
-        this.canvas.style.width = `${ios ? width * zoom : width}px`;
-        this.canvas.style.height = `${ios ? height * zoom : height}px`;
+        const cssWidth = ios ? Math.ceil(width * zoom) : width;
+        const cssHeight = ios ? Math.ceil(height * zoom) : height;
+        this.canvas.style.width = `${cssWidth}px`;
+        this.canvas.style.height = `${cssHeight}px`;
 
         const rect = this.canvas.getBoundingClientRect();
-        const screenWidth = Math.max(0.01, rect.width);
-        const screenHeight = Math.max(0.01, rect.height);
+        const screenWidth = ios ? cssWidth : Math.max(0.01, rect.width);
+        const screenHeight = ios ? cssHeight : Math.max(0.01, rect.height);
         if (!ios) {
           this.inkSvg.style.left = this.canvas.style.left;
           this.inkSvg.style.top = this.canvas.style.top;
@@ -2411,6 +2411,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           Math.sqrt(INK_BITMAP_MAX_PIXELS / (screenWidth * screenHeight)));
         const pixelWidth = Math.max(1, Math.round(screenWidth * ratio));
         const pixelHeight = Math.max(1, Math.round(screenHeight * ratio));
+        // Canvas already antialiases the paths at display density. At that
+        // size, keep WebKit from filtering the same edges again in the scroller.
+        this.canvas.classList.toggle("modern-draw-device-pixels", ios && ratio === dpr);
         if (this.canvas.width !== pixelWidth || this.canvas.height !== pixelHeight) {
           this.canvas.width = pixelWidth;
           this.canvas.height = pixelHeight;

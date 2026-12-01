@@ -33,6 +33,10 @@
   transform-origin: top left;
 }
 
+.modern-draw-overlay.modern-draw-device-pixels {
+  image-rendering: pixelated;
+}
+
 .cm-scroller:has(> .modern-draw-ink-layer.modern-draw-pen-only) { --modern-draw-image-touch-action: pan-x pan-y; }
 .cm-scroller:has(> .modern-draw-ink-layer.modern-draw-pen-only) .modern-draw-floating-image .image-resize-corner { touch-action: none; }
 

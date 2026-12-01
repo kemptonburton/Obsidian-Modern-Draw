@@ -1095,9 +1095,9 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       return { zoom: scroll.zoom, scrollTransform: scroll.transform, inkTransform: ink.transform };
     }), { zoom: "2.5", scrollTransform: "none", inkTransform: "none" });
     await page.waitForSelector('[data-stroke-id="resolution"] path[fill="#ff00ff"]', { state: "attached" });
-    const readInkEdge = async (area: typeof clip) => {
+    const readInkEdge = async (area: typeof clip, sampleWholeClip = false) => {
       const raster = await page.screenshot({ clip: area, scale: "device" });
-      return page.evaluate(async (encoded) => {
+      return page.evaluate(async ({ encoded, sampleWholeClip }) => {
         const image = new Image();
         image.src = "data:image/png;base64," + encoded;
         await image.decode();
@@ -1106,11 +1106,13 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         canvas.height = image.naturalHeight;
         const context = canvas.getContext("2d")!;
         context.drawImage(image, 0, 0);
-        const pixels = context.getImageData(Math.floor(canvas.width / 2), 0, 1, canvas.height).data;
-        const greens = Array.from({ length: canvas.height }, (_, index) => pixels[index * 4 + 1]);
+        const pixels = sampleWholeClip
+          ? context.getImageData(0, 0, canvas.width, canvas.height).data
+          : context.getImageData(Math.floor(canvas.width / 2), 0, 1, canvas.height).data;
+        const greens = Array.from({ length: pixels.length / 4 }, (_, index) => pixels[index * 4 + 1]);
         return { height: canvas.height, pureInk: greens.filter(value => value < 10).length,
           blended: greens.filter(value => value >= 10 && value < 245).length };
-      }, raster.toString("base64"));
+      }, { encoded: raster.toString("base64"), sampleWholeClip });
     };
     const edge = await readInkEdge(clip);
     assert.equal(edge.height, 72);
@@ -1491,6 +1493,50 @@ test("note ink moves with the scroller and stays registered through mobile pinch
     assert.deepEqual(livePencil, Array(2).fill({
       active: true, count: 1, visibleWhileDrawing: true, samePixels: true
     }));
+    if (useWebKit) {
+      const fractional = await page.evaluate(`(async () => {
+        const {view, notes} = fixture;
+        const ink = notes.get("Synced Note.md");
+        const surface = view.plugins.find(plugin => plugin.value?.surface?.document === ink).value.surface;
+        const scroller = view.scrollDOM;
+        const settle = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        view.dom.style.left = "0.13px";
+        view.dom.style.top = "0.21px";
+        surface.setZoom(1.37);
+        scroller.scrollLeft += 5;
+        scroller.scrollTop += 3;
+        await settle();
+        const viewport = scroller.getBoundingClientRect();
+        const line = view.state.doc.line(2);
+        const stroke = { id: "fractional-pixel-ink", tool: "pen", stylus: true, pressureSensitive: false,
+          width: 2, color: "#ff00ff", opacity: 1, horizontalOrigin: surface.horizontalOriginWorld(),
+          anchor: {pos: line.from, lineText: line.text}, points: [] };
+        const {x, y, scale} = surface.strokeTransform(stroke);
+        stroke.points = [[235,275],[286,297],[337,319]].map(([px,py]) => ({
+          x:(px-x)/scale, y:(py-y)/scale, pressure:0.5
+        }));
+        ink.commit([stroke], false);
+        await settle();
+        const rect = surface.canvas.getBoundingClientRect();
+        return {
+          canvasX: rect.left,
+          canvasY: rect.top,
+          dpr: devicePixelRatio,
+          pixelWidthRatio: surface.canvas.width / rect.width,
+          rendering: getComputedStyle(surface.canvas).imageRendering,
+          clip: {x: Math.floor(viewport.left + 276), y: Math.floor(viewport.top + 285), width: 20, height: 24}
+        };
+      })()`) as { canvasX: number; canvasY: number; dpr: number; pixelWidthRatio: number; rendering: string; clip: typeof clip };
+      assert.equal(fractional.rendering, "pixelated");
+      assert.ok(Math.abs(fractional.pixelWidthRatio - fractional.dpr) < 0.01, JSON.stringify(fractional));
+      assert.ok([fractional.canvasX, fractional.canvasY].some(value =>
+        Math.abs(value * fractional.dpr - Math.round(value * fractional.dpr)) > 0.1), JSON.stringify(fractional));
+      const nativeEdge = await readInkEdge(fractional.clip, true);
+      await page.locator(".modern-draw-overlay").evaluate(canvas => (canvas as HTMLCanvasElement).style.imageRendering = "auto");
+      const filteredEdge = await readInkEdge(fractional.clip, true);
+      assert.ok(nativeEdge.pureInk > 100 && nativeEdge.blended * 1.2 < filteredEdge.blended,
+        JSON.stringify({ nativeEdge, filteredEdge, fractional }));
+    }
   } finally {
     await browser.close();
   }
