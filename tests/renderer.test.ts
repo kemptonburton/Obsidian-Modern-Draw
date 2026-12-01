@@ -115,3 +115,17 @@ test("the Excalidraw outline keeps the configured pen width and rounds the caps"
   assert.match(path.d, /^M .* Q .* Z$/);
   assert.match(path.d, /^M (\S+ \S+) Q \1 .* L \1 Z$/);
 });
+
+test("the Excalidraw comparison uses the original Pencil samples in stroke-local coordinates", () => {
+  const stroke: InkStroke = {
+    id: "excalidraw-comparison", tool: "pen", color: "#07599c", width: 3, opacity: 1,
+    anchor: { pos: 0, lineText: "" }, stylus: true, pressureSensitive: false,
+    points: [[8, 4], [12, 4], [12.1, 4.2], [16, 7], [20, 8], [14, 7], [11, 9]]
+      .map(([x, y]) => ({ x, y, pressure: 0.5 }))
+  };
+  const path = createNoteInkPath(stroke, 0.72, false, true)!;
+  assert.deepEqual(path.origin, { x: 8, y: 4 });
+  assert.deepEqual(createNoteInkPath(stroke, 0.2, true, true), path);
+  assert.equal(path.d.split("M ").length - 1, 1);
+  assert.notEqual(createNoteInkPath(stroke, 0.72, false)?.d, path.d);
+});

@@ -24,7 +24,7 @@ import { InkDoubleTap } from "./ink-double-tap";
 import { appendStylusEnd, blockPointer, drawingToolForPointer, guardDrawingTouches, isInkDrawingTool, isPalmPointer, pointerSamples, updatePalmRest, type PinchGesture } from "./ink-input";
 import { importedPageImages } from "./imported-page";
 import { InkControls } from "./ink-controls";
-import { createNoteInkPath, inkDisplayColor, type InkPath } from "./ink-renderer";
+import { createNoteInkPath, inkDisplayColor, isFixedWidthPencilStroke, type InkPath } from "./ink-renderer";
 import { LocalInkStyle, moveInkPreset, toggleInkPreset, updateInkPreset } from "./ink-style";
 import { lassoTextDrop, lassoTextRanges, pointerHitsSelectedText } from "./lasso-text";
 import { FloatingImageManager, type ImageSelectionItem } from "./floating-images";
@@ -140,7 +140,9 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
       private readonly canvas: HTMLCanvasElement;
       private readonly inkSvg: SVGSVGElement;
       private readonly inkLayer: HTMLDivElement;
-      private readonly strokePaths = new WeakMap<InkStroke, { smoothing: number; path: InkPath; bitmapPath?: Path2D }>();
+      private readonly strokePaths = new WeakMap<InkStroke, {
+        smoothing: number; excalidrawPencil: boolean; path: InkPath; bitmapPath?: Path2D;
+      }>();
       private readonly strokeElements = new Map<string, SVGGElement>();
       private readonly strokePointBounds = new WeakMap<InkStroke, Rectangle>();
       private readonly strokeHorizontalExtents = new WeakMap<InkStroke, { left: number; right: number }>();
@@ -1560,10 +1562,14 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
           return;
         }
         if (!this.activeStroke) return;
-        const anchorTop = this.anchorScreenTop(this.activeStroke.anchor.pos);
-        const samples = pointerSamples(event);
+        const stroke = this.activeStroke;
+        const anchorTop = this.anchorScreenTop(stroke.anchor.pos);
+        const excalidrawPencil = this.useExcalidrawPencil(stroke);
+        const samples = excalidrawPencil ? [event] : pointerSamples(event);
         for (const sample of samples) {
-          this.activeStroke.points.push(this.pointFromEvent(sample, anchorTop, this.activeStroke.horizontalOrigin));
+          const point = this.pointFromEvent(sample, anchorTop, stroke.horizontalOrigin);
+          const previous = stroke.points.at(-1);
+          if (!excalidrawPencil || previous?.x !== point.x || previous.y !== point.y) stroke.points.push(point);
         }
         this.requestRender();
       }
@@ -1719,10 +1725,17 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         } else if (this.document && this.activeStroke) {
           const ink = this.document;
           const stroke = this.activeStroke;
+          const excalidrawPencil = this.useExcalidrawPencil(stroke);
           if (stroke.stylus && event.type === "pointerup") {
-            appendStylusEnd(stroke.points, this.pointFromEvent(event, this.anchorScreenTop(stroke.anchor.pos), stroke.horizontalOrigin));
+            const end = this.pointFromEvent(event, this.anchorScreenTop(stroke.anchor.pos), stroke.horizontalOrigin);
+            if (excalidrawPencil) {
+              const previous = stroke.points.at(-1);
+              if (previous?.x !== end.x || previous.y !== end.y) stroke.points.push(end);
+            } else {
+              appendStylusEnd(stroke.points, end);
+            }
           }
-          stroke.points = simplifyPoints(stroke.points, stroke.stylus ? STYLUS_SAMPLE_DISTANCE : undefined);
+          if (!excalidrawPencil) stroke.points = simplifyPoints(stroke.points, stroke.stylus ? STYLUS_SAMPLE_DISTANCE : undefined);
           this.doubleTap.commit(tap, () => {
             this.doubleTap.remember(stroke.tool);
             ink.append(stroke);
@@ -2643,6 +2656,10 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         return bounds;
       }
 
+      private useExcalidrawPencil(stroke: InkStroke): boolean {
+        return dependencies.controller.settings.excalidrawPencil && isFixedWidthPencilStroke(stroke);
+      }
+
       private drawStroke(
         stroke: InkStroke, scrollRect: DOMRect, buffer: Rectangle, lineTops: Map<number, number>, darkMode: boolean,
         next: Element | null, selectionColor?: string
@@ -2652,15 +2669,19 @@ export function createInkEditorExtension(dependencies: InkEditorDependencies): E
         // Selected preview strokes change in place during a drag.
         const cacheable = complete && !this.selectionWorkingSet;
         const smoothing = dependencies.controller.settings.strokeSmoothing;
-        const { x, y, scale } = this.strokeTransform(stroke, scrollRect, this.workspaceOrigin, lineTops);
+        const excalidrawPencil = this.useExcalidrawPencil(stroke);
+        const transform = this.strokeTransform(stroke, scrollRect, this.workspaceOrigin, lineTops);
+        const { scale } = transform;
         let entry = cacheable ? this.strokePaths.get(stroke) : undefined;
-        if (!entry || entry.smoothing !== smoothing) {
-          const path = createNoteInkPath(stroke, smoothing, complete);
+        if (!entry || entry.smoothing !== smoothing || entry.excalidrawPencil !== excalidrawPencil) {
+          const path = createNoteInkPath(stroke, smoothing, complete, excalidrawPencil);
           if (!path) return next;
-          entry = { smoothing, path };
+          entry = { smoothing, excalidrawPencil, path };
           if (cacheable) this.strokePaths.set(stroke, entry);
         }
-        const { bounds, d, width } = entry.path;
+        const { bounds, d, width, origin } = entry.path;
+        const x = transform.x + (origin?.x ?? 0) * scale;
+        const y = transform.y + (origin?.y ?? 0) * scale;
         if (x + bounds.right * scale < buffer.left || y + bounds.bottom * scale < buffer.top
           || x + bounds.left * scale > buffer.right || y + bounds.top * scale > buffer.bottom) return next;
         const color = inkDisplayColor(stroke, darkMode);

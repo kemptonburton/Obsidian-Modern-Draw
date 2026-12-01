@@ -35,6 +35,12 @@ export class ModernDrawSettingTab extends PluginSettingTab {
         .onChange((value) => this.plugin.updateSetting("stylusPressure", value)));
 
     new Setting(containerEl)
+      .setName("Excalidraw Pencil comparison")
+      .setDesc("Try Excalidraw's default freehand outline on fixed-width Pencil ink in notes. Toggle it to compare the same strokes.")
+      .addToggle((toggle) => toggle.setValue(this.plugin.settings.excalidrawPencil)
+        .onChange((value) => this.plugin.updateSetting("excalidrawPencil", value)));
+
+    new Setting(containerEl)
       .setName("Default location for new ink files")
       .setDesc("Existing drawings stay in the folder where they were saved.")
       .addDropdown((dropdown) => dropdown

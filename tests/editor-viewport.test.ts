@@ -1465,8 +1465,9 @@ test("note ink moves with the scroller and stays registered through mobile pinch
         }));
       };
       const results = [];
-      for (const pressureEnabled of [false, true]) {
-        controller.updateSettings({...controller.settings, stylusPressure: pressureEnabled});
+      let comparisonChangedSavedInk = false;
+      for (const [pressureEnabled, excalidrawPencil] of [[false, false], [true, false], [false, true]]) {
+        controller.updateSettings({...controller.settings, stylusPressure: pressureEnabled, excalidrawPencil});
         await settle();
         const before = readInk();
         const count = ink.strokes.length;
@@ -1484,15 +1485,21 @@ test("note ink moves with the scroller and stays registered through mobile pinch
           visibleWhileDrawing: preview.some((value, index) => value !== before[index]),
           samePixels: saved.every((value, index) => value === preview[index])
         });
+        if (excalidrawPencil) {
+          controller.updateSettings({...controller.settings, excalidrawPencil: false});
+          await settle();
+          comparisonChangedSavedInk = readInk().some((value, index) => value !== saved[index]);
+        }
         ink.eraseStrokes(new Set([ink.strokes.at(-1).id]));
         await settle();
         pointerId++;
       }
-      return results;
+      return { results, comparisonChangedSavedInk };
     })()`);
-    assert.deepEqual(livePencil, Array(2).fill({
-      active: true, count: 1, visibleWhileDrawing: true, samePixels: true
-    }));
+    assert.deepEqual(livePencil, {
+      results: Array(3).fill({ active: true, count: 1, visibleWhileDrawing: true, samePixels: true }),
+      comparisonChangedSavedInk: true
+    });
     if (useWebKit) {
       const fractional = await page.evaluate(`(async () => {
         const {view, notes} = fixture;

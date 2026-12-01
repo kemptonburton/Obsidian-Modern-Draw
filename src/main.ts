@@ -230,6 +230,7 @@ export default class ModernDrawPlugin extends Plugin {
       importScaleReference: typeof merged.importScaleReference === "string" ? merged.importScaleReference : "",
       matchNotabilityImportSize: merged.matchNotabilityImportSize !== false,
       stylusPressure: merged.stylusPressure !== false,
+      excalidrawPencil: merged.excalidrawPencil === true,
       inkLocation: ["root", "same", "subfolder", "fixed"].includes(merged.inkLocation)
         ? merged.inkLocation : DEFAULT_SETTINGS.inkLocation,
       inkFolder: checkedFolder(merged.inkFolder) ?? DEFAULT_SETTINGS.inkFolder,
