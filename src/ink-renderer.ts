@@ -1,11 +1,7 @@
-import * as laserPointerModule from "@excalidraw/laser-pointer";
+import { getStroke as getExcalidrawStroke } from "obsidian-excalidraw-freehand";
 import { getStroke } from "perfect-freehand";
 import { simplifyPoints, STYLUS_SAMPLE_DISTANCE, type Rectangle, type ScreenPoint } from "./geometry";
 import type { InkPoint, InkStroke } from "./model";
-
-// The package's CommonJS entry exposes its module under default in Node.
-const { LaserPointer } = (Reflect.get(laserPointerModule, "default") as typeof laserPointerModule | undefined)
-  ?? laserPointerModule;
 
 /** Imported neutral ink follows the viewing theme while keeping its source color. */
 export function inkDisplayColor(stroke: InkStroke, darkMode: boolean): string {
@@ -80,7 +76,7 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
   const constantWidth = stroke.tool === "highlighter" || stroke.pressureSensitive === false
     || samples.every(({ pressure }) => pressure === 0.5);
   if (stroke.tool === "pen" && stroke.pressureSensitive === false && stylus && radius >= 0.5) {
-    return createFixedWidthNoteOutline(points, radius, smoothing);
+    return createFixedWidthNoteOutline(points, stroke.width);
   }
   const curves = stylus && smoothing > 0 ? fitNoteCurves(points) : [];
   if (constantWidth) {
@@ -129,100 +125,53 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
   return { d: d.trimEnd(), bounds };
 }
 
-function createFixedWidthNoteOutline(points: readonly InkPoint[], radius: number, smoothing: number): InkPath {
-  // Excalidraw uses the laser outline with full pressure and pen streamline.
-  // Modern Draw stores the actual diameter rather than an Excalidraw size preset.
-  const newOutline = () => new LaserPointer({ size: radius, streamline: 0.2, simplify: 0 });
+function createFixedWidthNoteOutline(points: readonly InkPoint[], width: number): InkPath {
+  // Match the default freehand profile from Obsidian Excalidraw 2.20.6 with fixed pressure.
+  const thinning = 0.6;
+  const easing = (pressure: number) => Math.sin(pressure * Math.PI / 2);
+  // The brush takes a size parameter. Modern Draw stores the actual diameter.
+  const size = width / (2 * easing(0.5 + thinning / 2));
   const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
-  const coordinate = (value: number) => Math.round(value * 1000) / 1000;
-  let laser = newOutline();
-  let path = "";
+  const coordinate = (value: number) => Math.trunc(value * 100) / 100;
+  const paths: string[] = [];
+  let start = 0;
   let winding: number | undefined;
-  const appendOutline = () => {
-    const outline = laser.getStrokeOutline();
+  const appendOutline = (end: number) => {
+    const input = points.slice(start, end).map(({ x, y }) => [x, y, 1]);
+    const outline = getExcalidrawStroke(input, {
+      size, thinning, smoothing: 0.5, streamline: 0.5, easing, simulatePressure: false, last: true
+    });
     const [firstX, firstY] = outline[0];
     const area = outline.reduce((sum, [x, y], index) => {
       const [nx, ny] = outline[(index + 1) % outline.length];
       return sum + (x - firstX) * (ny - firstY) - (y - firstY) * (nx - firstX);
     }, 0);
-    winding ??= Math.sign(area);
-    if (area * winding < 0) outline.reverse();
-    const contour = smoothFixedWidthContour(outline, radius, smoothing);
-    const first = contour[0];
-    const last = contour[contour.length - 1];
-    const start = `${coordinate((first.x + last.x) / 2)} ${coordinate((first.y + last.y) / 2)}`;
-    const curves = contour.map(({ x, y }, index) => {
+    if (area) winding ??= Math.sign(area);
+    if (winding && area * winding < 0) outline.reverse();
+    const origin = outline[0].map(coordinate).join(" ");
+    const curves = outline.map(([x, y], index) => {
       bounds.left = Math.min(bounds.left, x);
       bounds.top = Math.min(bounds.top, y);
       bounds.right = Math.max(bounds.right, x);
       bounds.bottom = Math.max(bounds.bottom, y);
-      const { x: nx, y: ny } = contour[(index + 1) % contour.length];
+      const [nx, ny] = outline[(index + 1) % outline.length];
       return `${coordinate(x)} ${coordinate(y)} ${coordinate((x + nx) / 2)} ${coordinate((y + ny) / 2)}`;
     });
-    // The first and last quadratics share a tangent at the closing midpoint.
-    path += ` M ${start} Q ${curves.join(" ")} Z`;
+    paths.push(`M ${origin} Q ${curves.join(" ")} L ${origin} Z`);
   };
-  for (let i = 0; i < points.length; i++) {
+  for (let i = 1; i < points.length - 1; i++) {
     const { x, y } = points[i];
     const previous = points[i - 1], next = points[i + 1];
-    if (previous && next) {
-      const dx = x - previous.x, dy = y - previous.y;
-      const nx = next.x - x, ny = next.y - y;
-      if (dx * nx + dy * ny < -0.85 * Math.hypot(dx, dy) * Math.hypot(nx, ny)) {
-        // An almost exact reversal can fold the outline back into itself.
-        // Cap both pieces at the same point and fill them in one operation.
-        laser.options.streamline = 0;
-        laser.addPoint([x, y, 1]);
-        appendOutline();
-        laser = newOutline();
-      }
+    const dx = x - previous.x, dy = y - previous.y;
+    const nx = next.x - x, ny = next.y - y;
+    if (dx * nx + dy * ny < -0.85 * Math.hypot(dx, dy) * Math.hypot(nx, ny)) {
+      // Cap both pieces at the reversal and fill them together to avoid holes.
+      appendOutline(i + 1);
+      start = i;
     }
-    laser.addPoint([x, y, 1]);
   }
-  appendOutline();
-  return { d: path.trimStart(), bounds };
-}
-
-function smoothFixedWidthContour(
-  outline: readonly (readonly number[])[], radius: number, smoothing: number
-): ScreenPoint[] {
-  const contour = outline.flatMap(([x, y], index) => {
-    const [beforeX, beforeY] = outline[(index + outline.length - 1) % outline.length];
-    return x === beforeX && y === beforeY ? [] : [{ x, y }];
-  });
-  if (!smoothing || contour.length < 3) return contour.length ? contour : outline.map(([x, y]) => ({ x, y }));
-
-  const pass = (vertices: readonly ScreenPoint[], amount: number) => vertices.map(({ x, y }, index) => {
-    const before = vertices[(index + vertices.length - 1) % vertices.length];
-    const after = vertices[(index + 1) % vertices.length];
-    const incoming = Math.hypot(x - before.x, y - before.y);
-    const outgoing = Math.hypot(after.x - x, after.y - y);
-    const fraction = incoming / (incoming + outgoing || 1);
-    return {
-      x: x + (before.x + (after.x - before.x) * fraction - x) * amount,
-      y: y + (before.y + (after.y - before.y) * fraction - y) * amount
-    };
-  });
-  // Smooth the boundary in both directions. The second pass counteracts
-  // shrinkage at caps and in small loops, while short jagged edges stay damped.
-  const amount = 0.5 * (1 - (1 - smoothing) ** 3);
-  const smoothed = pass(pass(contour, amount), -1.02 * amount);
-  const limit = Math.min(radius * 0.24, 0.38) * smoothing;
-  const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
-  for (const { x, y } of contour) {
-    bounds.left = Math.min(bounds.left, x);
-    bounds.top = Math.min(bounds.top, y);
-    bounds.right = Math.max(bounds.right, x);
-    bounds.bottom = Math.max(bounds.bottom, y);
-  }
-  return contour.map(({ x, y }, index) => {
-    const dx = smoothed[index].x - x, dy = smoothed[index].y - y;
-    const scale = Math.min(1, limit / (Math.hypot(dx, dy) || 1));
-    return {
-      x: Math.max(bounds.left, Math.min(bounds.right, x + dx * scale)),
-      y: Math.max(bounds.top, Math.min(bounds.bottom, y + dy * scale))
-    };
-  });
+  appendOutline(points.length);
+  return { d: paths.join(" "), bounds };
 }
 
 function interpolateInkPoint(a: InkPoint, b: InkPoint, amount: number): InkPoint {
