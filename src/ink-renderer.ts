@@ -65,12 +65,15 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
     return { d: outlineToSvgPath(outline), bounds };
   }
 
-  const points = smoothStylusSamples(simplifyPoints(stroke.points, STYLUS_SAMPLE_DISTANCE), 1, stroke.width, smoothing);
+  const samples = simplifyPoints(stroke.points, STYLUS_SAMPLE_DISTANCE);
+  const stylus = stroke.stylus ?? (stroke.pressureSensitive === false);
+  const points = stylus
+    ? smoothNoteSamples(samples, stroke.width, smoothing)
+    : smoothStylusSamples(samples, 1, stroke.width, smoothing);
   const first = points[0];
   const radius = stroke.width / 2;
-  const stylus = stroke.stylus ?? stroke.pressureSensitive === false;
   const constantWidth = stroke.tool === "highlighter" || stroke.pressureSensitive === false
-    || points.every(({ pressure }) => pressure === 0.5);
+    || samples.every(({ pressure }) => pressure === 0.5);
   const corners = stylus ? fitNoteCorners(points, smoothing, Math.min(2.5, stroke.width * 0.7)) : [];
   if (constantWidth) {
     // The fitted curve stays within the bounds of its neighboring samples.
@@ -102,10 +105,17 @@ export function createNoteInkPath(stroke: InkStroke, smoothing: number, complete
     const a = brush[i - 1], b = brush[i];
     const dx = b.x - a.x, dy = b.y - a.y;
     const length = Math.hypot(dx, dy);
-    if (length === 0) continue;
-    const nx = -dy / length, ny = dx / length;
-    d += `M ${a.x - nx * a.r} ${a.y - ny * a.r} L ${b.x - nx * b.r} ${b.y - ny * b.r} `
-      + `L ${b.x + nx * b.r} ${b.y + ny * b.r} L ${a.x + nx * a.r} ${a.y + ny * a.r} Z `;
+    const radiusChange = a.r - b.r;
+    if (length <= Math.abs(radiusChange)) continue;
+    // Follow the shared tangents of the two circles so a pressure change
+    // doesn't leave a scallop where the connecting strip meets a stamp.
+    const along = radiusChange / length;
+    const across = Math.sqrt(1 - along * along);
+    const ux = dx / length, uy = dy / length;
+    const ax = ux * along + uy * across, ay = uy * along - ux * across;
+    const bx = ux * along - uy * across, by = uy * along + ux * across;
+    d += `M ${a.x + ax * a.r} ${a.y + ay * a.r} L ${b.x + ax * b.r} ${b.y + ay * b.r} `
+      + `L ${b.x + bx * b.r} ${b.y + by * b.r} L ${a.x + bx * a.r} ${a.y + by * a.r} Z `;
   }
   return { d: d.trimEnd(), bounds };
 }
@@ -116,6 +126,66 @@ function interpolateInkPoint(a: InkPoint, b: InkPoint, amount: number): InkPoint
     y: a.y + (b.y - a.y) * amount,
     pressure: a.pressure + (b.pressure - a.pressure) * amount
   };
+}
+
+function smoothNoteSamples(samples: InkPoint[], width: number, smoothing: number): InkPoint[] {
+  if (samples.length < 3 || !smoothing) return samples;
+  const distances = [0];
+  const areas = [{ x: 0, y: 0, pressure: 0 }];
+  // Integrate along the centerline so unevenly spaced Pencil samples get
+  // weighted by distance traveled, rather than by how often they arrived.
+  for (let i = 1; i < samples.length; i++) {
+    const a = samples[i - 1], b = samples[i];
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    distances.push(distances[i - 1] + length);
+    const area = areas[i - 1];
+    areas.push({
+      x: area.x + (a.x + b.x) * length / 2,
+      y: area.y + (a.y + b.y) * length / 2,
+      pressure: area.pressure + (a.pressure + b.pressure) * length / 2
+    });
+  }
+  const atDistance = (distance: number) => {
+    let left = 0, right = distances.length - 1;
+    while (right - left > 1) {
+      const middle = Math.floor((left + right) / 2);
+      if (distances[middle] <= distance) left = middle;
+      else right = middle;
+    }
+    const length = distance - distances[left];
+    const start = samples[left];
+    const point = interpolateInkPoint(start, samples[right], length / (distances[right] - distances[left] || 1));
+    const area = areas[left];
+    return {
+      point,
+      x: area.x + (start.x + point.x) * length / 2,
+      y: area.y + (start.y + point.y) * length / 2,
+      pressure: area.pressure + (start.pressure + point.pressure) * length / 2
+    };
+  };
+  const total = distances[distances.length - 1];
+  const window = Math.min(7, Math.max(3.5, width * 1.6));
+  const maxShift = Math.min(1.4, width * 0.55) * smoothing;
+  const strength = 1 - (1 - smoothing) ** 2;
+  return samples.map((point, i) => {
+    const distance = distances[i];
+    const span = Math.min(window, distance, total - distance);
+    if (span < 0.25) return point;
+    const before = atDistance(distance - span);
+    const after = atDistance(distance + span);
+    const dx = (after.x - before.x) / (2 * span) - point.x;
+    const dy = (after.y - before.y) / (2 * span) - point.y;
+    const ax = point.x - before.point.x, ay = point.y - before.point.y;
+    const bx = after.point.x - point.x, by = after.point.y - point.y;
+    const cusp = ax * bx + ay * by < -0.35 * Math.hypot(ax, ay) * Math.hypot(bx, by);
+    const blend = cusp ? 0 : Math.min(strength, maxShift / (Math.hypot(dx, dy) || 1));
+    const averagePressure = (after.pressure - before.pressure) / (2 * span);
+    return {
+      x: point.x + dx * blend,
+      y: point.y + dy * blend,
+      pressure: point.pressure + (averagePressure - point.pressure) * smoothing
+    };
+  });
 }
 
 function fitNoteCorners(points: readonly InkPoint[], smoothing: number, maxReach: number) {

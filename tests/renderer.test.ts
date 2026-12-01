@@ -99,5 +99,5 @@ test("live Pencil ink uses the same path as the saved stroke", () => {
     ...live, pressureSensitive: false,
     points: [0, 10, 0].map(x => ({ x, y: 0, pressure: 0.5 }))
   };
-  assert.match(createNoteInkPath(retraced, 1, false)!.d, /^M 0 0 L [\d.]+ 0 L 0 0$/);
+  assert.equal(createNoteInkPath(retraced, 1, false)!.d, "M 0 0 L 10 0 L 0 0");
 });

@@ -1394,14 +1394,43 @@ test("note ink moves with the scroller and stays registered through mobile pinch
       await settle();
       const [first, , turn] = surface.toCanvasPoints(pressureStroke);
       const retrace = Array.from({ length: 30 }, (_, i) => sample(first.x + (turn.x - first.x) * i / 29, first.y));
-      return { immediate, rgba, retrace };
-    })()`) as { immediate: { text: number[]; ink: number[] }; rgba: number[]; retrace: number[][] };
+      const shaky = { ...stroke, id: "ios-shaky-pen", width: 2, color: "#ff9a00",
+        points: Array.from({ length: 46 }, (_, index) => ({
+          x: stroke.points[0].x + index * 1.5,
+          y: 95 + (index % 2 ? 0.55 : -0.55),
+          pressure: 0.5
+        }))
+      };
+      ink.append(shaky);
+      await settle();
+      const path = surface.toCanvasPoints(shaky);
+      const matrix = context.getTransform();
+      const from = new DOMPoint(path[8].x, path[8].y - 8).matrixTransform(matrix);
+      const to = new DOMPoint(path[37].x, path[8].y + 8).matrixTransform(matrix);
+      const bitmap = context.getImageData(Math.ceil(from.x), Math.floor(from.y),
+        Math.floor(to.x - from.x), Math.ceil(to.y - from.y));
+      const midpoints = Array.from({ length: bitmap.width }, (_, x) => {
+        let opacity = 0, moment = 0;
+        for (let y = 0; y < bitmap.height; y++) {
+          const index = (y * bitmap.width + x) * 4;
+          const [red, green, blue, alpha] = bitmap.data.subarray(index, index + 4);
+          if (red > 245 && green > 140 && green < 170 && blue < 10) {
+            opacity += alpha;
+            moment += y * alpha;
+          }
+        }
+        return moment / opacity / matrix.d;
+      });
+      const wobble = Math.max(...midpoints) - Math.min(...midpoints);
+      return { immediate, rgba, retrace, wobble };
+    })()`) as { immediate: { text: number[]; ink: number[] }; rgba: number[]; retrace: number[][]; wobble: number };
     assert.ok(iosPan.immediate.text.every(delta => delta < -30), JSON.stringify(iosPan));
     assert.ok(iosPan.immediate.ink.every((delta, index) => Math.abs(delta - iosPan.immediate.text[index]) < 1), JSON.stringify(iosPan));
     assert.deepEqual(iosPan.rgba, [255, 0, 255, 255]);
     for (const [, green, , alpha] of iosPan.retrace) {
       assert.ok(green >= 168 && green <= 172 && Math.abs(alpha - 128) <= 1, JSON.stringify(iosPan.retrace));
     }
+    assert.ok(iosPan.wobble < 0.3, `Expected under 0.3px of wobble at 250% zoom, got ${iosPan.wobble}`);
     const livePencil = await page.evaluate(`(async () => {
       const {view, notes, controller} = fixture;
       const ink = notes.get("Synced Note.md");
